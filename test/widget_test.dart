@@ -292,8 +292,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(cloudSetup);
     await tester.pumpAndSettle();
-    expect(find.text('One-time Cloudflare Auto Setup'), findsOneWidget);
-    expect(find.text('Verify & Auto Connect'), findsOneWidget);
+    expect(find.text('1-Click Cloudflare & Account Setup'), findsOneWidget);
+    expect(find.text('1-Click Connect & Setup Everything'), findsOneWidget);
     // No credentials, network calls, setup operations or deployments from tests.
   });
 
