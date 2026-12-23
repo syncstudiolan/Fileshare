@@ -4,6 +4,7 @@
 const GUEST_HTML = ''; // Embedded by deployment/setup when ASSETS is not bound.
 const MB = 1024 * 1024;
 const QUOTA = 200 * MB;
+const GLOBAL_R2_CAP = 8 * 1024 * MB; // Hard 8 GiB global R2 cap (leaves 2 GiB safety buffer under 10 GB free tier).
 const CHUNK = 6 * MB; // R2 multipart parts: all non-final parts >=5 MiB.
 const DAY = 24 * 3600 * 1000;
 
@@ -57,6 +58,20 @@ async function recordQuotaUsage(env, userId, kind, bytes) {
       'INSERT INTO quota_usage(id,user_id,kind,bytes,created_at) VALUES(?,?,?,?,?)'
     ).bind(id(), userId, kind, bytes, Date.now()).run();
   } catch (_) {}
+}
+
+async function checkGlobalR2Cap(env, additionalBytes) {
+  try {
+    const now = Date.now();
+    const row = await env.DB.prepare(
+      'SELECT (SELECT COALESCE(SUM(size),0) FROM uploads WHERE expires_at>?) + ' +
+      '(SELECT COALESCE(SUM(size),0) FROM device_transfers WHERE expires_at>?) AS used_bytes'
+    ).bind(now, now).first();
+    const usedBytes = Number(row?.used_bytes || 0);
+    return {allowed: usedBytes + additionalBytes <= GLOBAL_R2_CAP, usedBytes};
+  } catch (_) {
+    return {allowed: true, usedBytes: 0};
+  }
 }
 
 async function checkUserQuota(env, actor, additionalBytes) {
@@ -185,6 +200,11 @@ async function createSession(request, env) {
     total += f.size;
   }
   if (total > QUOTA) return fail('Maximum 200 MB per guest', 413);
+
+  const globalCap = await checkGlobalR2Cap(env, total);
+  if (!globalCap.allowed) {
+    return fail('Global 8 GB R2 storage cap reached. Uploads paused until cleanup.', 429);
+  }
 
   // Enforce the QR owner's 24h cloud quota and active license.
   const ownerUserId = qrRow.user_id || 'owner';
@@ -931,6 +951,10 @@ async function deviceTransferApi(request, env, url) {
     const quota = await checkUserQuota(env, actor, body.size);
     if (!quota.allowed) {
       return fail('Daily cloud quota limit reached. Upgrade or wait 24h.', 429);
+    }
+    const globalCap = await checkGlobalR2Cap(env, body.size);
+    if (!globalCap.allowed) {
+      return fail('Global 8 GB R2 storage cap reached. Uploads paused until cleanup.', 429);
     }
     const fileId = id(), key = 'device-transfers/' + actor.userId + '/' + fileId;
     const expiresAt = nextMidnightIST(now);
