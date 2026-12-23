@@ -277,7 +277,7 @@ void main() {
     expect(find.text('Tools'), findsNothing);
   });
 
-  testWidgets('Account creation and personal Cloudflare setup are reachable',
+  testWidgets('Account creation and offline LAN entry are reachable',
       (tester) async {
     await tester.pumpWidget(const FileShareApp(initialMode: ThemeMode.light));
     await tester.tap(find.text('Login / Create Account'));
@@ -285,15 +285,9 @@ void main() {
     expect(find.text('File Share Account'), findsOneWidget);
     await tester.tap(find.text('New here? Create account'));
     await tester.pumpAndSettle();
-    expect(find.text('Create your account'), findsOneWidget);
-    expect(find.text('Create account'), findsOneWidget);
-    final cloudSetup = find.text('Set up or connect personal Cloudflare');
-    await tester.ensureVisible(cloudSetup);
-    await tester.pumpAndSettle();
-    await tester.tap(cloudSetup);
-    await tester.pumpAndSettle();
-    expect(find.text('1-Click Cloudflare & Account Setup'), findsOneWidget);
-    expect(find.text('1-Click Connect & Setup Everything'), findsOneWidget);
+    expect(find.text('Request account access'), findsOneWidget);
+    expect(find.text('Sign Up (Request Approval)'), findsOneWidget);
+    expect(find.text('Continue Offline (LAN Only)'), findsOneWidget);
     // No credentials, network calls, setup operations or deployments from tests.
   });
 

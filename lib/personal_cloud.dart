@@ -40,10 +40,50 @@ class CloudUploadJob {
 }
 
 
+class ManagedCloudUser {
+  const ManagedCloudUser({
+    required this.id,
+    required this.email,
+    required this.name,
+    required this.role,
+    required this.status,
+    required this.licensePlan,
+    required this.licensePrice,
+    required this.licenseExpiresAt,
+    required this.dailyQuotaBytes,
+    required this.qrUsedBytes,
+    required this.transferUsedBytes,
+    required this.createdAt,
+  });
+  final String id, email, name, role, status, licensePlan;
+  final int licensePrice, dailyQuotaBytes, qrUsedBytes, transferUsedBytes, createdAt;
+  final int? licenseExpiresAt;
+  int get totalUsedBytes => qrUsedBytes + transferUsedBytes;
+
+  static ManagedCloudUser fromJson(Map<String, dynamic> raw) => ManagedCloudUser(
+    id: (raw['id'] as String?) ?? '',
+    email: (raw['email'] as String?) ?? '',
+    name: (raw['name'] as String?) ?? '',
+    role: (raw['role'] as String?) ?? 'user',
+    status: (raw['status'] as String?) ?? 'pending',
+    licensePlan: (raw['licensePlan'] as String?) ?? 'monthly',
+    licensePrice: (raw['licensePrice'] as num?)?.toInt() ?? 0,
+    licenseExpiresAt: (raw['licenseExpiresAt'] as num?)?.toInt(),
+    dailyQuotaBytes: (raw['dailyQuotaBytes'] as num?)?.toInt() ?? (200 * 1024 * 1024),
+    qrUsedBytes: (raw['qrUsedBytes'] as num?)?.toInt() ?? 0,
+    transferUsedBytes: (raw['transferUsedBytes'] as num?)?.toInt() ?? 0,
+    createdAt: (raw['createdAt'] as num?)?.toInt() ?? 0,
+  );
+}
+
 class PersonalCloud extends ChangeNotifier {
   PersonalCloud._();
   static final PersonalCloud instance = PersonalCloud._();
   static final _secrets = FileShareSecureStorage.instance;
+  static const String defaultCentralCloudUrl = String.fromEnvironment(
+    'FILE_SHARE_CLOUD_URL',
+    defaultValue: 'https://fileshare-personal-7ee7299b34.modeltech0.workers.dev',
+  );
 
   Uri? _host;
   String? _ownerToken;
@@ -69,9 +109,34 @@ class PersonalCloud extends ChangeNotifier {
   String? error;
   bool loading = false;
   bool _loggedOut = false;
+  String _role = 'user';
+  String _accountName = '';
+  String _licensePlan = 'monthly';
+  int _licensePrice = 0;
+  int? _licenseExpiresAt;
+  int _dailyQuotaBytes = 200 * 1024 * 1024;
+  int _qrUsedBytes = 0;
+  int _transferUsedBytes = 0;
+  int _lastVerifiedAt = 0;
+
   bool get signedIn => !_loggedOut && _sessionToken != null &&
       _sessionExpiry > DateTime.now().millisecondsSinceEpoch;
+  bool get isMasterAdmin => signedIn && _role == 'master_admin';
   String? get accountEmail => _accountEmail;
+  String get accountName => _accountName;
+  String get role => _role;
+  String get licensePlan => _licensePlan;
+  int get licensePrice => _licensePrice;
+  int? get licenseExpiresAt => _licenseExpiresAt;
+  int get dailyQuotaBytes => _dailyQuotaBytes;
+  int get qrUsedBytes => _qrUsedBytes;
+  int get transferUsedBytes => _transferUsedBytes;
+  int get totalUsedBytes => _qrUsedBytes + _transferUsedBytes;
+  int get remainingQuotaBytes => _dailyQuotaBytes < 0
+      ? -1
+      : (_dailyQuotaBytes - totalUsedBytes).clamp(0, _dailyQuotaBytes);
+  bool get quotaExceeded => !isMasterAdmin && _dailyQuotaBytes >= 0 &&
+      totalUsedBytes >= _dailyQuotaBytes;
   bool get connected => !_loggedOut && _host != null &&
     (signedIn || (_ownerToken != null && _accountEmail == null));
   bool get cloudSetupSaved => _host != null;
@@ -79,6 +144,18 @@ class PersonalCloud extends ChangeNotifier {
   String? get workerOrigin => _host?.origin;
   String? get endpoint => _host?.origin;
   String? get qrLink => _qrLink;
+
+  void _applyUserMap(Map<String, dynamic>? user) {
+    if (user == null) return;
+    _role = (user['role'] as String?) ?? _role;
+    _accountName = (user['name'] as String?) ?? _accountName;
+    _licensePlan = (user['licensePlan'] as String?) ?? _licensePlan;
+    _licensePrice = (user['licensePrice'] as num?)?.toInt() ?? _licensePrice;
+    _licenseExpiresAt = (user['licenseExpiresAt'] as num?)?.toInt();
+    _dailyQuotaBytes = (user['dailyQuotaBytes'] as num?)?.toInt() ?? _dailyQuotaBytes;
+    _qrUsedBytes = (user['qrUsedBytes'] as num?)?.toInt() ?? _qrUsedBytes;
+    _transferUsedBytes = (user['transferUsedBytes'] as num?)?.toInt() ?? _transferUsedBytes;
+  }
 
   // Restore the locally encrypted connection without a network request.
   Future<void> restore() async {
@@ -90,6 +167,15 @@ class PersonalCloud extends ChangeNotifier {
       _accountEmail = await _secrets.read(key: 'personal_auth_email');
       _sessionExpiry = int.tryParse(await _secrets.read(
         key: 'personal_auth_expiry') ?? '') ?? 0;
+      _lastVerifiedAt = int.tryParse(await _secrets.read(
+        key: 'personal_last_verified') ?? '') ?? 0;
+      final profileRaw = await _secrets.read(key: 'personal_user_profile');
+      if (profileRaw != null && profileRaw.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(profileRaw);
+          if (decoded is Map<String, dynamic>) _applyUserMap(decoded);
+        } catch (_) {}
+      }
       if(_sessionExpiry <= DateTime.now().millisecondsSinceEpoch){
         _sessionToken=null;
         await _secrets.delete(key:'personal_auth_session');
@@ -162,10 +248,19 @@ class PersonalCloud extends ChangeNotifier {
        token.isEmpty || expiry.toInt() <= DateTime.now().millisecondsSinceEpoch){
       throw const FormatException('Invalid account session from Worker');
     }
+    final userMap = data['user'] is Map<String, dynamic>
+        ? data['user'] as Map<String, dynamic>
+        : null;
+    _applyUserMap(userMap);
+    _lastVerifiedAt = DateTime.now().millisecondsSinceEpoch;
     await _secrets.write(key:'personal_worker_url',value:host.origin);
     await _secrets.write(key:'personal_auth_session',value:token);
     await _secrets.write(key:'personal_auth_email',value:email);
     await _secrets.write(key:'personal_auth_expiry',value:expiry.toInt().toString());
+    await _secrets.write(key:'personal_last_verified',value:_lastVerifiedAt.toString());
+    if (userMap != null) {
+      await _secrets.write(key:'personal_user_profile',value:jsonEncode(userMap));
+    }
     await _secrets.delete(key:'personal_signed_out');
     _host=host;
     _sessionToken=token;
@@ -174,6 +269,103 @@ class PersonalCloud extends ChangeNotifier {
     _loggedOut=false;
     error=null;
     notifyListeners();
+  }
+
+  Future<String> signUpCentral({
+    required String email,
+    required String password,
+    String name = '',
+  }) async {
+    final host = _validWorker(defaultCentralCloudUrl);
+    final data = await _request(host, '', 'POST', '/v1/auth/signup', {
+      'email': email.trim().toLowerCase(),
+      'password': password,
+      'name': name.trim(),
+    });
+    return (data['message'] as String?) ??
+        'Signup request sent! Master Admin approval is required before login.';
+  }
+
+  Future<void> loginCentral(String email, String password) async {
+    final host = _validWorker(defaultCentralCloudUrl);
+    final data = await _request(host, '', 'POST', '/v1/auth/login', {
+      'email': email.trim().toLowerCase(),
+      'password': password,
+    });
+    await _acceptLogin(data, host);
+    await refreshFiles();
+  }
+
+  Future<void> verifyIfNeeded({bool force = false}) async {
+    if (!signedIn || _host == null || _sessionToken == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!force && now - _lastVerifiedAt < 24 * 3600 * 1000) return;
+    try {
+      final data = await _request(_host!, _sessionToken!, 'GET', '/v1/auth/me');
+      final userMap = data['user'] is Map<String, dynamic>
+          ? data['user'] as Map<String, dynamic>
+          : null;
+      _applyUserMap(userMap);
+      _lastVerifiedAt = now;
+      await _secrets.write(key: 'personal_last_verified', value: now.toString());
+      if (userMap != null) {
+        await _secrets.write(key: 'personal_user_profile', value: jsonEncode(userMap));
+      }
+      notifyListeners();
+    } catch (e) {
+      final msg = e.toString();
+      if (msg.contains('expired') || msg.contains('deactivated') ||
+          msg.contains('deleted') || msg.contains('denied') ||
+          msg.contains('Session expired')) {
+        await signOutLocal();
+        error = msg.replaceFirst('Bad state: ', '');
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<List<ManagedCloudUser>> adminListUsers() async {
+    final data = await _call('GET', '/v1/admin/users');
+    final raw = data['users'];
+    if (raw is! List) return const [];
+    return raw.whereType<Map<String, dynamic>>()
+        .map(ManagedCloudUser.fromJson).toList();
+  }
+
+  Future<void> adminApproveUser(
+    String userId, {
+    required String licensePlan,
+    required int licensePrice,
+    required int dailyQuotaBytes,
+  }) async {
+    await _call('POST', '/v1/admin/users/$userId/approve', {
+      'licensePlan': licensePlan,
+      'licensePrice': licensePrice,
+      'dailyQuotaBytes': dailyQuotaBytes,
+    });
+  }
+
+  Future<void> adminUpdateUser(
+    String userId, {
+    String? status,
+    String? licensePlan,
+    int? licensePrice,
+    int? dailyQuotaBytes,
+    bool renewLicense = false,
+    bool resetUsage = false,
+  }) async {
+    await _call('POST', '/v1/admin/users/$userId/update', {
+      if (status != null) 'status': status,
+      if (licensePlan != null) 'licensePlan': licensePlan,
+      if (licensePrice != null) 'licensePrice': licensePrice,
+      if (dailyQuotaBytes != null) 'dailyQuotaBytes': dailyQuotaBytes,
+      if (renewLicense) 'renewLicense': true,
+      if (resetUsage) 'resetUsage': true,
+    });
+  }
+
+  Future<void> adminDeleteUser(String userId) async {
+    await _call('DELETE', '/v1/admin/users/$userId');
   }
 
   Future<void> registerAccount(String email,String password) async {

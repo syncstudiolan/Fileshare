@@ -1,13 +1,43 @@
--- Run once per user-owned D1 database before deploying the Worker.
+-- Centralized File Share D1 schema (single Master Admin Cloudflare account).
 PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  salt TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user',
+  status TEXT NOT NULL DEFAULT 'pending',
+  license_plan TEXT NOT NULL DEFAULT 'monthly',
+  license_price INTEGER NOT NULL DEFAULT 0,
+  license_expires_at INTEGER,
+  daily_quota_bytes INTEGER NOT NULL DEFAULT 209715200,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  approved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS users_status_idx
+  ON users(status, created_at);
+
+CREATE TABLE IF NOT EXISTS quota_usage (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS quota_usage_user_window
+  ON quota_usage(user_id, created_at);
 
 CREATE TABLE IF NOT EXISTS qr_codes (
   token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT 'owner',
   active INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_qr
-  ON qr_codes(active) WHERE active = 1;
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_qr_per_user
+  ON qr_codes(user_id, active) WHERE active = 1;
 
 CREATE TABLE IF NOT EXISTS guest_sessions (
   id TEXT PRIMARY KEY,
@@ -61,10 +91,9 @@ CREATE TABLE IF NOT EXISTS auth_attempts (
 );
 CREATE INDEX IF NOT EXISTS auth_attempts_expiry ON auth_attempts(changed_at);
 
--- Account-only cross-network transfers: separate from Guest QR quota,\n-- but both use next-midnight-IST expiry (LAN has rolling 24h retention).
--- Applied automatically by the SAME first-time API provisioning operation.
 CREATE TABLE IF NOT EXISTS device_transfers (
   id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT 'owner',
   sender_id TEXT NOT NULL,
   sender_name TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -78,10 +107,10 @@ CREATE TABLE IF NOT EXISTS device_transfers (
   expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS device_transfers_inbox
-  ON device_transfers(completed,expires_at,created_at);
+  ON device_transfers(user_id, completed, expires_at, created_at);
 CREATE TABLE IF NOT EXISTS device_transfer_parts (
   file_id TEXT NOT NULL REFERENCES device_transfers(id) ON DELETE CASCADE,
   part_number INTEGER NOT NULL,
   etag TEXT NOT NULL,
-  PRIMARY KEY(file_id,part_number)
+  PRIMARY KEY(file_id, part_number)
 );

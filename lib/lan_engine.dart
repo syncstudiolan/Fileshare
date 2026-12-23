@@ -1010,17 +1010,17 @@ class LanEngine extends ChangeNotifier {
       record.state = TransferState.sending;
       _notify();
       var written = 0;
-      var checkpoint = 0;
-      await for (final chunk in source.openRead()) {
-        socket.add(chunk);
+      var lastNotifyMs = 0;
+      await socket.addStream(source.openRead().map((chunk) {
         written += chunk.length;
         record.done = written;
-        if (written - checkpoint > 1024 * 1024 || written == record.size) {
-          checkpoint = written;
-          await socket.flush(); // bounded buffering
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - lastNotifyMs >= 250 || written == record.size) {
+          lastNotifyMs = nowMs;
           _notify();
         }
-      }
+        return chunk;
+      }));
       await socket.flush();
       // The receiver acknowledges at the declared byte count. Keep the
       // channel writable/readable until we have the ACK; close() can swallow it.
@@ -1053,6 +1053,7 @@ class LanEngine extends ChangeNotifier {
       final header = <int>[];
       var ready = false, got = 0, expected = -1;
       var alreadyDelivered = false;
+      var lastNotifyMs = 0;
       Future<void> store(List<int> bytes) async {
         if (bytes.isEmpty) return;
         if (got + bytes.length > expected) {
@@ -1062,8 +1063,9 @@ class LanEngine extends ChangeNotifier {
         got += bytes.length;
         if (!alreadyDelivered) {
           record!.done = got;
-          if (got == expected || got % (1024 * 1024) < bytes.length) {
-            await out!.flush();
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (got == expected || nowMs - lastNotifyMs >= 250) {
+            lastNotifyMs = nowMs;
             _notify();
           }
         }

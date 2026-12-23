@@ -37,6 +37,7 @@ import 'cloud_connect_guide_page.dart';
 import 'file_share_updates.dart';
 import 'app_top_notice.dart';
 import 'account_directory.dart';
+import 'master_admin_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'package:flutter/material.dart';
@@ -1019,23 +1020,22 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> {
   final _key=GlobalKey<FormState>();
+  final _name=TextEditingController();
   final _email=TextEditingController();
   final _password=TextEditingController();
   final _workerUrl=TextEditingController();
   bool _register=false,_hidden=true,_busy=false;
-  bool _personalAccountRegistered=false;
   bool _manualWorkerLogin=false;
-  String? _error;
+  String? _error,_pendingNotice;
 
   @override void initState(){
     super.initState();
     final cloud=PersonalCloud.instance;
     _workerUrl.text=cloud.workerOrigin??'';
-    _register=cloud.canRegisterAccount && cloud.accountEmail==null && !cloud.signedIn;
     _email.text=cloud.accountEmail??'';
   }
   @override void dispose(){
-    _email.dispose();_password.dispose();_workerUrl.dispose();
+    _name.dispose();_email.dispose();_password.dispose();_workerUrl.dispose();
     super.dispose();
   }
   Future<void> _enterDashboard()async{
@@ -1059,31 +1059,23 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _submit()async{
     if(_busy||!(_key.currentState?.validate()??false))return;
     final cloud=PersonalCloud.instance;
-    final directory=AccountDirectory.instance;
-    setState((){_busy=true;_error=null;});
+    setState((){_busy=true;_error=null;_pendingNotice=null;});
     try{
       if(_register){
-        if(!_personalAccountRegistered && !cloud.signedIn){
-          await cloud.registerAccount(_email.text,_password.text);
-          _personalAccountRegistered=true;
-        }
-        if(directory.enabled) {
-          await cloud.linkAccountDirectory();
-        }
-      }else if(directory.enabled && !_manualWorkerLogin){
-        // Second device: only email/password. Locate Worker automatically.
-        await cloud.loginByEmail(_email.text,_password.text);
+        final msg=await cloud.signUpCentral(
+          email:_email.text,password:_password.text,name:_name.text);
+        if(mounted)setState((){
+          _pendingNotice=msg;
+          _register=false;
+        });
+        return;
+      }else if(!_manualWorkerLogin){
+        await cloud.loginCentral(_email.text,_password.text);
       }else{
-        // Existing installations can migrate their personal Worker once.
         await cloud.loginAccount(_workerUrl.text,_email.text,_password.text);
-        if(directory.enabled && _manualWorkerLogin) {
-          await cloud.linkAccountDirectory();
-        }
       }
       await _enterDashboard();
     }catch(e){
-      // Show practical steps, not a raw BoringSSL source path. Never bypass
-      // certificate validation or imply that the password is incorrect.
       final message = e is TlsException && Platform.isWindows
           ? 'Windows trusted-root certificate retry failed; certificate verification remains enabled. '
             'Check Windows date/time, install Windows root-certificate updates, '
@@ -1094,27 +1086,6 @@ class _LoginPageState extends State<LoginPage> {
     }finally{if(mounted)setState(()=>_busy=false);}
   }
 
-  Future<void> _linkExistingAccount()async{
-    if(_busy)return;
-    setState((){_busy=true;_error=null;});
-    try{await PersonalCloud.instance.linkAccountDirectory();
-      if(mounted) FileShareTopNotice.show(context,'Account linked to your personal Cloudflare Worker');
-    }
-    catch(e){if(mounted)setState(()=>_error=e.toString());}
-    finally{if(mounted)setState(()=>_busy=false);}
-  }
-
-  void _openCloudSetup(){
-    Navigator.push(context,fadePage(
-      CloudConnectPage(mode:widget.mode,onMode:widget.onMode)
-    )).then((_){
-      if(mounted)setState((){
-        _workerUrl.text=PersonalCloud.instance.workerOrigin??'';
-        _register=PersonalCloud.instance.canRegisterAccount &&
-          PersonalCloud.instance.accountEmail==null;
-      });
-    });
-  }
   @override
   Widget build(BuildContext context)=>Scaffold(
     body:Container(
@@ -1134,29 +1105,40 @@ class _LoginPageState extends State<LoginPage> {
             padding:const EdgeInsets.all(24),children:[
               const Center(child:AppLogo(size:68)),
               const SizedBox(height:22),
-              Text(_register?'Create your account':'Welcome back',
+              Text(_register?'Request account access':'Welcome back',
                 textAlign:TextAlign.center,style:TextStyle(
                   fontSize:28,fontWeight:FontWeight.w800,
                   color:FileTheme.foreground(context))),
               const SizedBox(height:9),
-              Text('Use email and password on your linked devices. '
-                'Your first personal cloud is bound to this account; '
-                'email ownership is not verified.',
+              Text(_register
+                  ? 'Sign up to send an access request to Master Admin. '
+                    'Once approved, you receive 200 MB daily cloud & QR access.'
+                  : 'Sign in with your approved account for Cloud & QR sharing, '
+                    'or continue offline for full-speed local LAN.',
                 textAlign:TextAlign.center,
                 style:TextStyle(color:FileTheme.muted(context),height:1.4)),
               const SizedBox(height:24),
               Form(key:_key,child:Column(children:[
-                if((!AccountDirectory.instance.enabled || _manualWorkerLogin) && !_register)...[
+                if(_register)...[
+                  TextFormField(
+                    controller:_name,enabled:!_busy,
+                    decoration:const InputDecoration(
+                      labelText:'Full Name',
+                      prefixIcon:Icon(Icons.person_outline_rounded)),
+                  ),
+                  const SizedBox(height:12),
+                ],
+                if(_manualWorkerLogin && !_register)...[
                   TextFormField(
                     controller:_workerUrl,enabled:!_register&&!_busy,
                     keyboardType:TextInputType.url,
                     decoration:const InputDecoration(
-                      labelText:'Personal Worker URL',
+                      labelText:'Custom Worker URL',
                       hintText:'https://name.account.workers.dev',
                       prefixIcon:Icon(Icons.cloud_outlined)),
                     validator:(value)=>_register?null:
                       ((value??'').contains('.workers.dev')?null:
-                        'Enter your own Worker URL or connect Cloudflare first'),
+                        'Enter a valid *.workers.dev Worker URL'),
                   ),
                   const SizedBox(height:12),
                 ],
@@ -1174,70 +1156,54 @@ class _LoginPageState extends State<LoginPage> {
                   autofillHints:[_register?AutofillHints.newPassword:
                     AutofillHints.password],
                   decoration:InputDecoration(
-                    labelText:'Password (10+ characters)',
+                    labelText:'Password (6+ characters)',
                     prefixIcon:const Icon(Icons.lock_outline_rounded),
                     suffixIcon:IconButton(
                       tooltip:_hidden?'Show password':'Hide password',
                       onPressed:()=>setState(()=>_hidden=!_hidden),
                       icon:Icon(_hidden?Icons.visibility_outlined:
                         Icons.visibility_off_outlined))),
-                  validator:(value)=>(value??'').length>=10?null:
-                    'Use at least 10 characters'),
+                  validator:(value)=>(value??'').length>=6?null:
+                    'Use at least 6 characters'),
                 const SizedBox(height:16),
-                if(_register&&!PersonalCloud.instance.canRegisterAccount)
-                  Padding(padding:const EdgeInsets.only(bottom:12),
-                    child:Text('First connect or provision your personal '
-                      'Cloudflare Worker to register the account securely.',
-                      textAlign:TextAlign.center,
-                      style:TextStyle(color:FileTheme.muted(context)))),
+                if(_pendingNotice!=null)Padding(
+                  padding:const EdgeInsets.only(bottom:12),
+                  child:Text(_pendingNotice!,textAlign:TextAlign.center,
+                    style:TextStyle(color:Theme.of(context).colorScheme.primary,
+                      fontWeight:FontWeight.w600))),
                 if(_error!=null)Padding(
                   padding:const EdgeInsets.only(bottom:10),
                   child:Text(_error!,textAlign:TextAlign.center,
                     style:const TextStyle(color:Colors.deepOrange))),
-                if(_register && _personalAccountRegistered &&
-                   PersonalCloud.instance.signedIn) ...[
-                  const SizedBox(height:8),
-                  OutlinedButton(
-                    onPressed:_busy?null:_enterDashboard,
-                    child:const Text('Continue on this device (directory linking pending)')),
-                  const SizedBox(height:8),
-                ],
                 SizedBox(height:52,width:double.infinity,
                   child:FilledButton(
                     onPressed:_busy?null:_submit,
                     child:_busy?const SizedBox(width:22,height:22,
                       child:CircularProgressIndicator(strokeWidth:2)):
-                      Text(_register?'Create account':'Login'))),
+                      Text(_register?'Sign Up (Request Approval)':'Login'))),
                 const SizedBox(height:11),
                 TextButton(
-                  onPressed:_busy?null:()=>setState(()=>_register=!_register),
-                  child:Text(_register?'Already registered? Login':
+                  onPressed:_busy?null:()=>setState((){
+                    _register=!_register;
+                    _error=null;
+                  }),
+                  child:Text(_register?'Already approved? Login':
                     'New here? Create account')),
                 OutlinedButton.icon(
-                  onPressed:_busy?null:_openCloudSetup,
-                  icon:const Icon(Icons.cloud_sync_outlined),
-                  label:const Text('Set up or connect personal Cloudflare')),
-                if(AccountDirectory.instance.enabled && !_register)
+                  onPressed:_busy?null:_enterDashboard,
+                  icon:const Icon(Icons.wifi_tethering_rounded),
+                  label:const Text('Continue Offline (LAN Only)')),
+                if(!_register)
                   TextButton(
                     onPressed:_busy?null:()=>setState(()=>
                       _manualWorkerLogin=!_manualWorkerLogin),
                     child:Text(_manualWorkerLogin
-                      ? 'Use automatic email-only login'
-                      : 'Existing Worker? Link it once')),
-                if(AccountDirectory.instance.enabled &&
-                   PersonalCloud.instance.signedIn && !_register)
-                  TextButton.icon(
-                    onPressed:_busy?null:_linkExistingAccount,
-                    icon:const Icon(Icons.link_rounded),
-                    label:const Text('Link this account to its personal cloud')),
+                      ? 'Use centralized Master Cloud login'
+                      : 'Advanced: Use custom Worker URL')),
               ])),
-              const SizedBox(height:15),
-              Text(AccountDirectory.instance.enabled
-                ? 'Once this account is linked to its first personal cloud, '
-                  'Android and Windows can sign in with email and password. '
-                  'The email address itself is not verified.'
-                : 'Email-only sign-in needs the official File Share directory '
-                  'deployment. Until configured, use your Worker URL too.',
+              const SizedBox(height:10),
+              Text('Your login session stays encrypted on this device and '
+                'verifies license & daily quota every 24 hours.',
                 textAlign:TextAlign.center,
                 style:TextStyle(fontSize:12,color:FileTheme.muted(context))),
             ])))),
@@ -2827,6 +2793,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       if (Platform.isAndroid) unawaited(_takeSharedFiles());
       if (Platform.isIOS) appLan.refresh();
       _resumeCloudInbox();
+      unawaited(PersonalCloud.instance.verifyIfNeeded());
       unawaited(appLan.cleanExpired());
       PersonalCloud.instance.removeExpiredLocalEntries();
     }else if(state==AppLifecycleState.paused ||
@@ -2855,6 +2822,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     ImageEditingCart.instance.addListener(_importEditedCart);
     _importEditedCart();
     if (widget.enableBackends) WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(PersonalCloud.instance.verifyIfNeeded());
       appLan.start().then((_) async {
         if(mounted && !appLan.deviceNameConfigured && !_deviceNamePrompted){
           _deviceNamePrompted=true;
@@ -2992,6 +2960,8 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       screen = NearbyDevicesPage(mode: widget.mode, onMode: widget.onMode);
     } else if (title == 'Files') {
       screen = FileCategoriesPage(mode: widget.mode, onMode: widget.onMode);
+    } else if (title == 'Master Admin') {
+      screen = const MasterAdminPage();
     } else if (title == 'Login') {
       screen = LoginPage(mode: widget.mode, onMode: widget.onMode);
     } else if (title == 'Toolbox') {
@@ -3047,6 +3017,12 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       _nav('My QR', Icons.qr_code_2_rounded, pinned: pinned),
       _nav('Settings', Icons.settings_outlined, pinned: pinned),
       _nav('Profile', Icons.person_outline_rounded, pinned: pinned),
+      AnimatedBuilder(
+        animation: PersonalCloud.instance,
+        builder: (_, __) => PersonalCloud.instance.isMasterAdmin
+            ? _nav('Master Admin', Icons.admin_panel_settings_outlined, pinned: pinned)
+            : const SizedBox.shrink(),
+      ),
       AnimatedBuilder(
         animation: PersonalCloud.instance,
         builder: (_, __) => PersonalCloud.instance.signedIn
@@ -4382,16 +4358,41 @@ class FeatureDesignPage extends StatelessWidget {
           if(isConnected && cloud.workerOrigin!=null)
             _line(c,Icons.link_rounded,'Cloud Worker',
               cloud.workerOrigin!),
+          if(signedIn) ...[
+            _line(c,Icons.verified_user_outlined,'License',
+              cloud.isMasterAdmin
+                  ? 'Master Admin (Unlimited)'
+                  : '${cloud.licensePlan.toUpperCase()} (₹${cloud.licensePrice})'),
+            _line(c,Icons.data_usage_rounded,'24h Cloud Quota',
+              cloud.isMasterAdmin
+                  ? 'Unlimited'
+                  : '${(cloud.totalUsedBytes/(1024*1024)).toStringAsFixed(1)} / '
+                    '${(cloud.dailyQuotaBytes/(1024*1024)).toStringAsFixed(0)} MB '
+                    '(QR: ${(cloud.qrUsedBytes/(1024*1024)).toStringAsFixed(1)} MB · '
+                    'Cloud: ${(cloud.transferUsedBytes/(1024*1024)).toStringAsFixed(1)} MB)'),
+          ],
           const SizedBox(height:14),
+          if(cloud.isMasterAdmin) ...[
+            SizedBox(width:double.infinity,
+              child:FilledButton.icon(
+                onPressed:()=>Navigator.push(c,fadePage(const MasterAdminPage())),
+                icon:const Icon(Icons.admin_panel_settings_outlined),
+                label:const Text('Open Master Admin Console'))),
+            const SizedBox(height:8),
+          ],
           SizedBox(width:double.infinity,
             child:OutlinedButton.icon(
-              onPressed:()=>Navigator.push(c,fadePage(
-                signedIn
-                  ?CloudConnectPage(mode:mode,onMode:onMode)
-                  :LoginPage(mode:mode,onMode:onMode))),
-              icon:Icon(signedIn?Icons.manage_accounts_outlined:
+              onPressed:()async{
+                if(signedIn){
+                  await PersonalCloud.instance.verifyIfNeeded(force:true);
+                }else{
+                  if(!c.mounted)return;
+                  await Navigator.push(c,fadePage(LoginPage(mode:mode,onMode:onMode)));
+                }
+              },
+              icon:Icon(signedIn?Icons.refresh_rounded:
                 Icons.login_rounded),
-              label:Text(signedIn?'Manage account / cloud':
+              label:Text(signedIn?'Refresh Quota & License':
                 'Sign in to File Share'))),
         ]),
       );
