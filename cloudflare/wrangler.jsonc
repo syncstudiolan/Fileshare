@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "fileshare-personal",
+  "name": "fileshare-personal-7ee7299b34",
   "main": "worker.js",
   "compatibility_date": "2026-11-16",
   "workers_dev": true,
@@ -11,14 +11,14 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "fileshare-personal-db",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+      "database_name": "fileshare-personal-7ee7299b34",
+      "database_id": "d9b6053a-2237-41be-9a94-02ee1b413c63"
     }
   ],
   "r2_buckets": [
     {
       "binding": "FILES",
-      "bucket_name": "fileshare-personal-files"
+      "bucket_name": "fileshare-personal-7ee7299b34"
     }
   ],
   "durable_objects": {
@@ -31,7 +31,7 @@
   },
   "migrations": [
     {
-      "tag": "file-share-inbox-events-v1",
+      "tag": "fileshare-inbox-events-v1",
       "new_sqlite_classes": ["InboxEvents"]
     }
   ],
