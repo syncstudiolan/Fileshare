@@ -14,6 +14,23 @@ class CloudProvisioningResult {
   const CloudProvisioningResult(this.workerUrl,this.ownerSecret);
   final String workerUrl,ownerSecret;
 }
+
+class CloudflareAccountSummary {
+  const CloudflareAccountSummary(this.id,this.name);
+  final String id,name;
+}
+
+class CloudflarePrerequisites {
+  const CloudflarePrerequisites({
+    required this.workersDevReady,
+    required this.r2Ready,
+    this.subdomain,
+  });
+  final bool workersDevReady,r2Ready;
+  final String? subdomain;
+  bool get allReady=>workersDevReady&&r2Ready;
+}
+
 class CloudflareProvisioner extends ChangeNotifier {
   CloudflareProvisioner({http.Client? client}):_client=client??http.Client();
   final http.Client _client;
@@ -105,6 +122,69 @@ class CloudflareProvisioner extends ChangeNotifier {
        result is! Map||result['success']!=true){
       throw StateError('Worker upload refused: ' + (result is Map ? result['errors'].toString() : response.statusCode.toString()));
     }
+  }
+
+  Future<List<CloudflareAccountSummary>> resolveAccounts(String apiToken)async{
+    final token=apiToken.trim();
+    if(token.length<20){
+      throw const FormatException('Enter your restricted Cloudflare API token');
+    }
+    _progress('Checking Cloudflare account access');
+    final result=await _call(token,'GET','/accounts?per_page=50');
+    if(result is! List||result.isEmpty){
+      throw StateError('No Cloudflare accounts found for this API token. '
+        'Enter your 32-character Account ID manually if the token is scoped to one account.');
+    }
+    final accounts=<CloudflareAccountSummary>[];
+    for(final item in result.whereType<Map>()){
+      final id=item['id']?.toString().trim();
+      if(id!=null&&RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(id)){
+        accounts.add(CloudflareAccountSummary(
+          id.toLowerCase(),
+          item['name']?.toString().trim()??id,
+        ));
+      }
+    }
+    if(accounts.isEmpty){
+      throw StateError('Could not read a valid Cloudflare Account ID from this token');
+    }
+    return accounts;
+  }
+
+  Future<CloudflarePrerequisites> checkPrerequisites(
+      String accountId,String apiToken)async{
+    final id=accountId.trim().toLowerCase(),token=apiToken.trim();
+    if(!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(id)){
+      throw const FormatException('Cloudflare Account ID must be 32 hex characters');
+    }
+    if(token.length<20){
+      throw const FormatException('Enter your restricted Cloudflare API token');
+    }
+    _progress('Checking workers.dev and R2 activation');
+    var workersDevReady=false;
+    String? subdomain;
+    try{
+      final domainData=await _call(token,'GET','/accounts/$id/workers/subdomain');
+      final raw=domainData is Map?domainData['subdomain']:null;
+      if(raw is String&&raw.trim().isNotEmpty){
+        workersDevReady=true;
+        subdomain=raw.trim();
+      }
+    }catch(_){
+      workersDevReady=false;
+    }
+    var r2Ready=false;
+    try{
+      await _call(token,'GET','/accounts/$id/r2/buckets?per_page=1');
+      r2Ready=true;
+    }catch(_){
+      r2Ready=false;
+    }
+    return CloudflarePrerequisites(
+      workersDevReady:workersDevReady,
+      r2Ready:r2Ready,
+      subdomain:subdomain,
+    );
   }
 
   Future<CloudProvisioningResult> provision(String accountId,String apiToken)async{

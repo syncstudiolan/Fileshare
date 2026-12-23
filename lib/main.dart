@@ -4414,14 +4414,20 @@ class _CloudConnectPageState extends State<CloudConnectPage> {
   final _secret=TextEditingController();
   final _accountId=TextEditingController();
   final _apiToken=TextEditingController();
+  final _email=TextEditingController();
+  final _password=TextEditingController();
   late final CloudflareProvisioner _provisioner;
-  bool _busy=false, _show=false;
+  bool _busy=false, _show=false, _showPassword=false, _showAccountField=false;
   String? _message;
+  String? _readyQrLink;
+  CloudflarePrerequisites? _prereqs;
+  List<CloudflareAccountSummary> _accounts=const [];
 
   @override
   void initState() {
     super.initState();
     _url.text=PersonalCloud.instance.endpoint ?? '';
+    _readyQrLink=PersonalCloud.instance.qrLink;
     _provisioner=CloudflareProvisioner()..addListener(_cloudProgress);
   }
 
@@ -4433,6 +4439,8 @@ class _CloudConnectPageState extends State<CloudConnectPage> {
     _provisioner.dispose();
     _accountId.dispose();
     _apiToken.dispose();
+    _email.dispose();
+    _password.dispose();
     _url.dispose();
     _secret.dispose();
     super.dispose();
@@ -4440,19 +4448,63 @@ class _CloudConnectPageState extends State<CloudConnectPage> {
 
   Future<void> _autoConnect() async {
     if(_busy)return;
-    setState((){_busy=true;_message=null;});
+    final email=_email.text.trim().toLowerCase();
+    final password=_password.text;
+    if(!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)){
+      setState(()=>_message='Enter a valid Login Email ID for your File Share account.');
+      return;
+    }
+    if(password.length<10){
+      setState(()=>_message='Password must be at least 10 characters.');
+      return;
+    }
+    setState((){_busy=true;_message=null;_prereqs=null;});
     try{
-      final result=await _provisioner.provision(_accountId.text,_apiToken.text);
+      var accountId=_accountId.text.trim().toLowerCase();
+      if(accountId.isEmpty){
+        final found=await _provisioner.resolveAccounts(_apiToken.text);
+        if(mounted)setState(()=>_accounts=found);
+        accountId=found.first.id;
+        _accountId.text=accountId;
+      }
+      final prereqs=await _provisioner.checkPrerequisites(accountId,_apiToken.text);
+      if(!prereqs.allReady){
+        if(mounted)setState((){
+          _prereqs=prereqs;
+          _message='Activate the highlighted Cloudflare services first, then tap Next to continue.';
+        });
+        return;
+      }
+      final result=await _provisioner.provision(accountId,_apiToken.text);
       _apiToken.clear(); // Admin token is never persisted.
       await PersonalCloud.instance.connectWorker(
         result.workerUrl,result.ownerSecret);
       _url.text=result.workerUrl;
-      if(mounted)setState(()=>_message='Worker, private D1 database, R2 bucket '
-        'and guest QR page connected. Create your account below.');
+      try{
+        await PersonalCloud.instance.registerAccount(email,password);
+      }catch(e){
+        if(e.toString().contains('already registered')||
+           e.toString().contains('409')){
+          await PersonalCloud.instance.loginAccount(
+            result.workerUrl,email,password);
+        }else{
+          rethrow;
+        }
+      }
+      try{
+        await PersonalCloud.instance.linkAccountDirectory();
+      }catch(_){
+        // Directory link can be retried from profile if offline.
+      }
+      final qr=await PersonalCloud.instance.loadQr();
+      _password.clear();
+      if(mounted)setState((){
+        _readyQrLink=qr??PersonalCloud.instance.qrLink;
+        _message='Cloudflare connected, account "$email" ready, and permanent Guest QR generated!';
+      });
     }catch(e){
       if(mounted)setState(()=>_message='Setup could not finish: '+e.toString());
     }finally{
-      _apiToken.clear();
       if(mounted)setState(()=>_busy=false);
     }
   }
@@ -4502,45 +4554,159 @@ class _CloudConnectPageState extends State<CloudConnectPage> {
           const SizedBox(height:18),
           DesignPanel(child:Column(
             crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-              Text('One-time Cloudflare Auto Setup',textAlign:TextAlign.center,
+              Text('1-Click Cloudflare & Account Setup',textAlign:TextAlign.center,
                 style:TextStyle(fontSize:20,fontWeight:FontWeight.w800,
                   color:FileTheme.foreground(context))),
               const SizedBox(height:9),
-              Text('Use your own Cloudflare account. No paid domain needed. '
-                'Enable your R2 bucket service and workers.dev address first.',
+              Text('Enter your Cloudflare API token and choose your own Login Email '
+                '& Password. Account ID, D1, R2, Worker and Guest QR are set up automatically.',
                 textAlign:TextAlign.center,style:TextStyle(
                   fontSize:12,height:1.45,color:FileTheme.muted(context))),
               const SizedBox(height:15),
-              TextField(controller:_accountId,enabled:!_busy,
-                decoration:const InputDecoration(
-                  labelText:'Cloudflare Account ID',
-                  prefixIcon:Icon(Icons.account_tree_outlined))),
-              const SizedBox(height:12),
               TextField(controller:_apiToken,enabled:!_busy,
                 obscureText:!_show,autocorrect:false,
                 decoration:InputDecoration(
-                  labelText:'Restricted Cloudflare API Token',
+                  labelText:'Cloudflare API Token',
                   prefixIcon:const Icon(Icons.key_outlined),
                   suffixIcon:IconButton(
-                    tooltip:'Show or hide secret',
+                    tooltip:'Show or hide token',
                     onPressed:()=>setState(()=>_show=!_show),
                     icon:Icon(_show?Icons.visibility_off_outlined:
                       Icons.visibility_outlined)))),
+              Align(alignment:Alignment.centerLeft,
+                child:TextButton.icon(
+                  onPressed:(){
+                    Clipboard.setData(const ClipboardData(
+                      text:'https://dash.cloudflare.com/profile/api-tokens'));
+                    FileShareTopNotice.show(context,
+                      'Cloudflare API Tokens URL copied');
+                  },
+                  icon:const Icon(Icons.open_in_new_rounded,size:16),
+                  label:const Text('Copy Cloudflare Token Page URL'))),
+              if(_accounts.length>1)...[
+                const SizedBox(height:8),
+                DropdownButtonFormField<String>(
+                  initialValue:_accountId.text.isEmpty?_accounts.first.id:_accountId.text,
+                  decoration:const InputDecoration(
+                    labelText:'Cloudflare Account',
+                    prefixIcon:Icon(Icons.account_tree_outlined)),
+                  items:[for(final a in _accounts)
+                    DropdownMenuItem(value:a.id,
+                      child:Text('${a.name} (${a.id.substring(0,8)}...)'))],
+                  onChanged:_busy?null:(v){if(v!=null)_accountId.text=v;},
+                ),
+              ],
+              if(_showAccountField)...[
+                const SizedBox(height:8),
+                TextField(controller:_accountId,enabled:!_busy,
+                  decoration:const InputDecoration(
+                    labelText:'Cloudflare Account ID (optional — auto-detected)',
+                    prefixIcon:Icon(Icons.account_tree_outlined))),
+              ]else
+                Align(alignment:Alignment.centerLeft,
+                  child:TextButton(
+                    onPressed:()=>setState(()=>_showAccountField=true),
+                    child:const Text('Enter Account ID manually (optional)'))),
               const SizedBox(height:10),
-              Text('API Token permissions: Workers Scripts Read/Write, '
-                'D1 Read/Write and Workers R2 Storage Write. The token is '
-                'used once and cleared; it is not stored by File Share.',
+              TextField(controller:_email,enabled:!_busy,
+                keyboardType:TextInputType.emailAddress,
+                decoration:const InputDecoration(
+                  labelText:'Your Login Email ID (your choice)',
+                  prefixIcon:Icon(Icons.person_outline_rounded))),
+              const SizedBox(height:12),
+              TextField(controller:_password,enabled:!_busy,
+                obscureText:!_showPassword,autocorrect:false,
+                decoration:InputDecoration(
+                  labelText:'Your Password (min 10 characters)',
+                  prefixIcon:const Icon(Icons.lock_outline_rounded),
+                  suffixIcon:IconButton(
+                    tooltip:'Show or hide password',
+                    onPressed:()=>setState(()=>_showPassword=!_showPassword),
+                    icon:Icon(_showPassword?Icons.visibility_off_outlined:
+                      Icons.visibility_outlined)))),
+              const SizedBox(height:10),
+              Text('Token permissions: Account Settings Read, Workers Scripts Edit, '
+                'D1 Edit, Workers R2 Storage Edit. Token is cleared after setup.',
                 style:TextStyle(fontSize:12,height:1.4,
                   color:FileTheme.muted(context))),
+              if(_prereqs!=null&&!_prereqs!.allReady)...[
+                const SizedBox(height:14),
+                Container(
+                  padding:const EdgeInsets.all(12),
+                  decoration:BoxDecoration(
+                    borderRadius:BorderRadius.circular(12),
+                    border:Border.all(color:Colors.amber.shade700),
+                    color:Colors.amber.withValues(alpha:0.10)),
+                  child:Column(
+                    crossAxisAlignment:CrossAxisAlignment.stretch,
+                    children:[
+                      const Text('Activate Cloudflare services first, then tap Next:',
+                        style:TextStyle(fontWeight:FontWeight.w700,fontSize:13)),
+                      const SizedBox(height:6),
+                      if(!_prereqs!.workersDevReady)
+                        const Text('• Enable your workers.dev subdomain in Workers & Pages.'),
+                      if(!_prereqs!.r2Ready)
+                        const Text('• Activate R2 Object Storage in your Cloudflare dashboard.'),
+                      const SizedBox(height:8),
+                      Wrap(spacing:8,runSpacing:6,children:[
+                        OutlinedButton.icon(
+                          onPressed:(){
+                            Clipboard.setData(const ClipboardData(
+                              text:'https://dash.cloudflare.com/'));
+                            FileShareTopNotice.show(context,'Cloudflare Dashboard URL copied');
+                          },
+                          icon:const Icon(Icons.copy_outlined,size:16),
+                          label:const Text('Copy Dashboard URL')),
+                        FilledButton.icon(
+                          onPressed:_busy?null:_autoConnect,
+                          icon:const Icon(Icons.arrow_forward_rounded,size:18),
+                          label:const Text('Next — Continue Setup')),
+                      ]),
+                    ]),
+                ),
+              ],
               const SizedBox(height:15),
               FilledButton.icon(onPressed:_busy?null:_autoConnect,
-                icon:const Icon(Icons.verified_user_outlined),
-                label:const Text('Verify & Auto Connect')),
-              if(_provisioner.busy)...[
+                icon:const Icon(Icons.bolt_rounded),
+                label:const Text('1-Click Connect & Setup Everything')),
+              if(_provisioner.busy||_busy)...[
                 const SizedBox(height:12),
                 const LinearProgressIndicator(),
+                const SizedBox(height:6),
                 Text(_provisioner.status,
                   style:TextStyle(color:FileTheme.muted(context))),
+              ],
+              if(_readyQrLink!=null)...[
+                const SizedBox(height:18),
+                Container(
+                  padding:const EdgeInsets.all(14),
+                  decoration:BoxDecoration(
+                    borderRadius:BorderRadius.circular(14),
+                    border:Border.all(color:FileTheme.violet.withValues(alpha:0.4))),
+                  child:Column(children:[
+                    const Text('Permanent Guest QR Ready',
+                      style:TextStyle(fontWeight:FontWeight.w800,fontSize:15)),
+                    const SizedBox(height:10),
+                    Container(
+                      padding:const EdgeInsets.all(10),
+                      decoration:BoxDecoration(
+                        color:Colors.white,
+                        borderRadius:BorderRadius.circular(12)),
+                      child:QrImageView(data:_readyQrLink!,size:170),
+                    ),
+                    const SizedBox(height:10),
+                    SelectableText(_readyQrLink!,textAlign:TextAlign.center,
+                      style:const TextStyle(fontSize:12)),
+                    const SizedBox(height:8),
+                    OutlinedButton.icon(
+                      onPressed:(){
+                        Clipboard.setData(ClipboardData(text:_readyQrLink!));
+                        FileShareTopNotice.show(context,'Guest QR link copied');
+                      },
+                      icon:const Icon(Icons.copy_rounded,size:16),
+                      label:const Text('Copy Guest Link')),
+                  ]),
+                ),
               ],
             ])),
           const SizedBox(height:12),
