@@ -222,7 +222,7 @@ class FileShareDocEngine {
         if({'docx','docm','dotx'}.contains(kind)){
           runs.first.attributes.removeWhere((a)=>a.name.local=='space');
           runs.first.attributes.add(
-            xml.XmlAttribute(xml.XmlName('space','xml'),'preserve'));
+            xml.XmlAttribute(xml.XmlName('xml:space'),'preserve'));
         }
       }
     }
@@ -263,21 +263,21 @@ class FileShareDocEngine {
           .where((child)=>child.name.local=='rPr' &&
             child.name.prefix=='w').firstOrNull;
         if(properties==null){
-          properties=xml.XmlElement(xml.XmlName('rPr','w'));
+          properties=xml.XmlElement(xml.XmlName('w:rPr'));
           run.children.insert(0,properties);
         }
         properties.children.removeWhere((node)=>node is xml.XmlElement &&
           node.name.prefix=='w' &&
           {'b','i','u'}.contains(node.name.local));
         if(choices.contains('bold')){
-          properties.children.add(xml.XmlElement(xml.XmlName('b','w')));
+          properties.children.add(xml.XmlElement(xml.XmlName('w:b')));
         }
         if(choices.contains('italic')){
-          properties.children.add(xml.XmlElement(xml.XmlName('i','w')));
+          properties.children.add(xml.XmlElement(xml.XmlName('w:i')));
         }
         if(choices.contains('underline')){
-          properties.children.add(xml.XmlElement(xml.XmlName('u','w'),[
-            xml.XmlAttribute(xml.XmlName('val','w'),'single')]));
+          properties.children.add(xml.XmlElement(xml.XmlName('w:u'),[
+            xml.XmlAttribute(xml.XmlName('w:val'),'single')]));
         }
       }
     }
@@ -297,13 +297,13 @@ class FileShareDocEngine {
       var props=paragraph.childElements
         .where((n)=>n.name.local=='pPr'&&n.name.prefix=='w').firstOrNull;
       if(props==null){
-        props=xml.XmlElement(xml.XmlName('pPr','w'));
+        props=xml.XmlElement(xml.XmlName('w:pPr'));
         paragraph.children.insert(0,props);
       }
       props.children.removeWhere((node)=>node is xml.XmlElement &&
         node.name.local=='jc' && node.name.prefix=='w');
-      props.children.add(xml.XmlElement(xml.XmlName('jc','w'),[
-        xml.XmlAttribute(xml.XmlName('val','w'),selected!)]));
+      props.children.add(xml.XmlElement(xml.XmlName('w:jc'),[
+        xml.XmlAttribute(xml.XmlName('w:val'),selected!)]));
     }
   }
 
@@ -338,7 +338,7 @@ class FileShareDocEngine {
       .where((node)=>node.name.local=='sectPr'&&node.name.prefix=='w')
       .toList();
     if(sections.isEmpty){
-      final newSection=xml.XmlElement(xml.XmlName('sectPr','w'));
+      final newSection=xml.XmlElement(xml.XmlName('w:sectPr'));
       body.children.add(newSection);
       sections.add(newSection);
     }
@@ -346,7 +346,7 @@ class FileShareDocEngine {
       var size=section.childElements
         .where((n)=>n.name.local=='pgSz'&&n.name.prefix=='w').firstOrNull;
       if(size==null){
-        size=xml.XmlElement(xml.XmlName('pgSz','w'));
+        size=xml.XmlElement(xml.XmlName('w:pgSz'));
         section.children.insert(0,size);
       }
       size.setAttribute('w:w',width.toString());
@@ -355,7 +355,7 @@ class FileShareDocEngine {
       var margins=section.childElements
         .where((n)=>n.name.local=='pgMar'&&n.name.prefix=='w').firstOrNull;
       if(margins==null){
-        margins=xml.XmlElement(xml.XmlName('pgMar','w'));
+        margins=xml.XmlElement(xml.XmlName('w:pgMar'));
         section.children.add(margins);
       }
       for(final side in ['top','bottom','left','right']){
@@ -368,39 +368,39 @@ class FileShareDocEngine {
     if(spec.rows<1||spec.rows>20||spec.columns<1||spec.columns>12){
       throw ArgumentError('Word table must have 1–20 rows and 1–12 columns');
     }
-    final table=xml.XmlElement(xml.XmlName('tbl','w'),[],[
-      xml.XmlElement(xml.XmlName('tblPr','w'),[],[
-        xml.XmlElement(xml.XmlName('tblW','w'),[
-          xml.XmlAttribute(xml.XmlName('w','w'),'0'),
-          xml.XmlAttribute(xml.XmlName('type','w'),'auto'),
+    final table=xml.XmlElement(xml.XmlName('w:tbl'),[],[
+      xml.XmlElement(xml.XmlName('w:tblPr'),[],[
+        xml.XmlElement(xml.XmlName('w:tblW'),[
+          xml.XmlAttribute(xml.XmlName('w:w'),'0'),
+          xml.XmlAttribute(xml.XmlName('w:type'),'auto'),
         ])
       ])
     ]);
-    final grid=xml.XmlElement(xml.XmlName('tblGrid','w'));
+    final grid=xml.XmlElement(xml.XmlName('w:tblGrid'));
     for(var col=0;col<spec.columns;col++){
-      grid.children.add(xml.XmlElement(xml.XmlName('gridCol','w'),[
-        xml.XmlAttribute(xml.XmlName('w','w'),
+      grid.children.add(xml.XmlElement(xml.XmlName('w:gridCol'),[
+        xml.XmlAttribute(xml.XmlName('w:w'),
           (9200~/spec.columns).toString())
       ]));
     }
     table.children.add(grid);
     for(var row=0;row<spec.rows;row++){
-      final tr=xml.XmlElement(xml.XmlName('tr','w'));
+      final tr=xml.XmlElement(xml.XmlName('w:tr'));
       for(var col=0;col<spec.columns;col++){
         final cellValue=spec.values.length>row*spec.columns+col
           ?spec.values[row*spec.columns+col]:'';
-        final tc=xml.XmlElement(xml.XmlName('tc','w'),[],[
-          xml.XmlElement(xml.XmlName('tcPr','w'),[],[
-            xml.XmlElement(xml.XmlName('tcW','w'),[
-              xml.XmlAttribute(xml.XmlName('w','w'),
+        final tc=xml.XmlElement(xml.XmlName('w:tc'),[],[
+          xml.XmlElement(xml.XmlName('w:tcPr'),[],[
+            xml.XmlElement(xml.XmlName('w:tcW'),[
+              xml.XmlAttribute(xml.XmlName('w:w'),
                 (9200~/spec.columns).toString()),
-              xml.XmlAttribute(xml.XmlName('type','w'),'dxa'),
+              xml.XmlAttribute(xml.XmlName('w:type'),'dxa'),
             ])
           ]),
-          xml.XmlElement(xml.XmlName('p','w'),[],[
-            xml.XmlElement(xml.XmlName('r','w'),[],[
-              xml.XmlElement(xml.XmlName('t','w'),[
-                xml.XmlAttribute(xml.XmlName('space','xml'),'preserve')
+          xml.XmlElement(xml.XmlName('w:p'),[],[
+            xml.XmlElement(xml.XmlName('w:r'),[],[
+              xml.XmlElement(xml.XmlName('w:t'),[
+                xml.XmlAttribute(xml.XmlName('xml:space'),'preserve')
               ],[xml.XmlText(cellValue)])
             ])
           ])
@@ -441,10 +441,10 @@ class FileShareDocEngine {
       final additions=insertedAfter[block.id]??const <String>[];
       var insertion=index+1;
       for(final text in additions.take(100)){
-        final paragraph=xml.XmlElement(xml.XmlName('p','w'),[],[
-          xml.XmlElement(xml.XmlName('r','w'),[],[
-            xml.XmlElement(xml.XmlName('t','w'),[
-              xml.XmlAttribute(xml.XmlName('space','xml'),'preserve')
+        final paragraph=xml.XmlElement(xml.XmlName('w:p'),[],[
+          xml.XmlElement(xml.XmlName('w:r'),[],[
+            xml.XmlElement(xml.XmlName('w:t'),[
+              xml.XmlAttribute(xml.XmlName('xml:space'),'preserve')
             ],[xml.XmlText(text)])
           ])
         ]);
