@@ -39,6 +39,7 @@ import 'app_top_notice.dart';
 import 'account_directory.dart';
 import 'master_admin_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
@@ -1963,7 +1964,9 @@ class LiveTransferCard extends StatelessWidget {
         final compact=constraints.maxWidth<460;
         final side=compact?(constraints.maxWidth<290?70.0:84.0):88.0;
         final selected=isFileSelected?.call(file)??false;
-        final preview=GestureDetector(
+        final canDragOut=File(file.path).existsSync() &&
+          (file.state==TransferState.delivered || !file.incoming);
+        final previewTap=GestureDetector(
           key:ValueKey('lan-file-preview-${file.id}'),
           onLongPress:onFileSelect==null?null:()=>onFileSelect!(file),
           onTap:fileSelectionActive&&onFileSelect!=null
@@ -1975,6 +1978,15 @@ class LiveTransferCard extends StatelessWidget {
                 Icons.radio_button_unchecked_rounded,
                 color:selected?FileTheme.turquoise:FileTheme.violet)),
           ]));
+        final preview=canDragOut
+          ?Draggable<File>(
+              data:File(file.path),
+              feedback:Material(
+                elevation:6,
+                borderRadius:BorderRadius.circular(12),
+                child:SizedBox(width:side,height:side,child:_visual(file))),
+              child:previewTap)
+          :previewTap;
         final details=Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           InkWell(onTap:()=>_preview(context,file),
             child:Text(file.name,maxLines:2,overflow:TextOverflow.ellipsis,
@@ -3881,26 +3893,53 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
           ]);
   }
 
+  Future<void> _importDroppedPaths(List<String> paths) async {
+    final sources = <File>[];
+    final names = <String>[];
+    final sizes = <int>[];
+    for (final p in paths) {
+      final f = File(p);
+      if (await f.exists()) {
+        sources.add(f);
+        names.add(LanEngine.safeFileName(f.uri.pathSegments.last));
+        sizes.add(await f.length());
+      }
+    }
+    if (sources.isEmpty || !mounted) return;
+    setState(() {
+      _staged.add(PendingBatch(LanEngine.newId(), sources, names, sizes));
+    });
+    _snack('${sources.length} file(s) added to Cart via Drag & Drop. Tap Send to transfer.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final desktop = (Platform.isWindows || Platform.isMacOS) && MediaQuery.sizeOf(context).width >= 820;
     return RootBackGuard(child: Scaffold(
       key: _scaffold,
       drawer: _drawer(),
-      body: Container(
-        decoration: BoxDecoration(gradient: FileTheme.dashboardBackground(context)),
-        child: SafeArea(child: Row(children: [
-          if (desktop && _desktopSidebarVisible) _desktopSidebar(),
-          Expanded(child: desktop
-            ? Navigator(
-                key: _desktopNavigator,
-                onGenerateRoute: (_) => MaterialPageRoute<void>(
-                  builder: (pageContext) => ListenableBuilder(
-                    listenable: _sidebarVisibleNotifier,
-                    builder: (context, _) => _dashboardColumn(context))),
-              )
-            : _dashboardColumn(context)),
-        ])),
+      body: DropTarget(
+        onDragDone: (detail) async {
+          final dropped = detail.files.map((x) => x.path).where((p) => p.isNotEmpty).toList();
+          if (dropped.isNotEmpty) {
+            await _importDroppedPaths(dropped);
+          }
+        },
+        child: Container(
+          decoration: BoxDecoration(gradient: FileTheme.dashboardBackground(context)),
+          child: SafeArea(child: Row(children: [
+            if (desktop && _desktopSidebarVisible) _desktopSidebar(),
+            Expanded(child: desktop
+              ? Navigator(
+                  key: _desktopNavigator,
+                  onGenerateRoute: (_) => MaterialPageRoute<void>(
+                    builder: (pageContext) => ListenableBuilder(
+                      listenable: _sidebarVisibleNotifier,
+                      builder: (context, _) => _dashboardColumn(context))),
+                )
+              : _dashboardColumn(context)),
+          ])),
+        ),
       ),
     ));
   }

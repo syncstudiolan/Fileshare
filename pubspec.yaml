@@ -34,6 +34,7 @@ dependencies:
   flutter_onnxruntime: ^1.9.0
   crypto: ^3.0.6
   nsd: ^5.0.1
+  desktop_drop: ^0.8.0
 
 dev_dependencies:
   flutter_test:
