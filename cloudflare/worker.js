@@ -678,6 +678,46 @@ async function adminApi(request, env, url) {
     return json({ok: true, users});
   }
 
+  if (url.pathname === '/v1/admin/users' && request.method === 'POST') {
+    const body = await request.json().catch(() => null);
+    const email = String(body?.email ?? '').trim().toLowerCase();
+    const password = body?.password;
+    const displayName = safeName(String(body?.name ?? '').trim()).slice(0, 80);
+    if (!/^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]+$/.test(email) ||
+        typeof password !== 'string' || password.length < 6 || password.length > 1024) {
+      return fail('Valid email and password (at least 6 characters) required');
+    }
+    const adminEmail = (env.MASTER_ADMIN_EMAIL || '').trim().toLowerCase();
+    if (adminEmail && email === adminEmail) return fail('Reserved Master Admin email', 409);
+    const existing = await env.DB.prepare('SELECT id FROM users WHERE email=?').bind(email).first();
+    if (existing) return fail('User with this email already exists', 409);
+    const plan = ['monthly', 'yearly', 'lifetime'].includes(body?.licensePlan)
+      ? body.licensePlan : 'monthly';
+    const price = Number.isFinite(Number(body?.licensePrice))
+      ? Math.max(0, Math.round(Number(body.licensePrice))) : 0;
+    const quotaBytes = Number.isFinite(Number(body?.dailyQuotaBytes))
+      ? Math.max(MB, Math.round(Number(body.dailyQuotaBytes))) : QUOTA;
+    const expiresAt = licenseExpiryForPlan(plan, now);
+    const userId = id();
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    await env.DB.prepare(
+      'INSERT INTO users(id,email,name,salt,hash,role,status,license_plan,license_price,license_expires_at,daily_quota_bytes,created_at,updated_at,approved_at) ' +
+      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+    ).bind(userId, email, displayName, b64url(salt),
+      await derivePassword(password, salt, env),
+      'user', 'active', plan, price, expiresAt, quotaBytes, now, now, now).run();
+    return json({
+      ok: true,
+      id: userId,
+      email,
+      status: 'active',
+      licensePlan: plan,
+      licensePrice: price,
+      licenseExpiresAt: expiresAt,
+      dailyQuotaBytes: quotaBytes,
+    }, 201);
+  }
+
   const approveMatch = url.pathname.match(/^\/v1\/admin\/users\/([a-zA-Z0-9_-]+)\/approve$/);
   if (approveMatch && request.method === 'POST') {
     const userId = approveMatch[1];

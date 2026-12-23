@@ -368,6 +368,24 @@ class PersonalCloud extends ChangeNotifier {
     await _call('DELETE', '/v1/admin/users/$userId');
   }
 
+  Future<void> adminCreateUser({
+    required String email,
+    required String password,
+    String name = '',
+    required String licensePlan,
+    required int licensePrice,
+    required int dailyQuotaBytes,
+  }) async {
+    await _call('POST', '/v1/admin/users', {
+      'email': email.trim().toLowerCase(),
+      'password': password,
+      'name': name.trim(),
+      'licensePlan': licensePlan,
+      'licensePrice': licensePrice,
+      'dailyQuotaBytes': dailyQuotaBytes,
+    });
+  }
+
   Future<void> registerAccount(String email,String password) async {
     if(!canRegisterAccount) {
       throw StateError('Connect or provision your personal Worker first');

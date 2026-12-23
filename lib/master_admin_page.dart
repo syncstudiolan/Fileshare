@@ -56,6 +56,92 @@ class _MasterAdminPageState extends State<MasterAdminPage> {
     return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
   }
 
+  Future<void> _openCreateClientDialog() async {
+    final nameCtrl = TextEditingController();
+    final emailCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    final priceCtrl = TextEditingController(text: '0');
+    final quotaCtrl = TextEditingController(text: '200');
+    var plan = 'monthly';
+    final created = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Create Client Account'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Client Name'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: emailCtrl,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(labelText: 'Email Address'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: passCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(labelText: 'Password (6+ chars)'),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: plan,
+                  decoration: const InputDecoration(labelText: 'License Plan'),
+                  items: const [
+                    DropdownMenuItem(value: 'monthly', child: Text('1 Month')),
+                    DropdownMenuItem(value: 'yearly', child: Text('1 Year')),
+                    DropdownMenuItem(value: 'lifetime', child: Text('Lifetime')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => plan = v);
+                  },
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: priceCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'License Price (₹)'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: quotaCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Daily Limit (MB)'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Create & Activate')),
+          ],
+        ),
+      ),
+    );
+    if (created != true || !mounted) return;
+    try {
+      final mb = (int.tryParse(quotaCtrl.text.trim()) ?? 200).clamp(1, 102400);
+      final price = int.tryParse(priceCtrl.text.trim()) ?? 0;
+      await PersonalCloud.instance.adminCreateUser(
+        email: emailCtrl.text,
+        password: passCtrl.text,
+        name: nameCtrl.text,
+        licensePlan: plan,
+        licensePrice: price,
+        dailyQuotaBytes: mb * 1024 * 1024,
+      );
+      if (mounted) FileShareTopNotice.show(context, 'Client ${emailCtrl.text.trim()} created');
+      await _load();
+    } catch (e) {
+      if (mounted) FileShareTopNotice.show(context, e.toString().replaceFirst('Bad state: ', ''));
+    }
+  }
+
   Future<void> _openLicenseDialog(ManagedCloudUser user, {required bool isApprove}) async {
     var plan = user.licensePlan == 'unlimited' ? 'monthly' : user.licensePlan;
     final priceCtrl = TextEditingController(text: user.licensePrice.toString());
@@ -207,6 +293,12 @@ class _MasterAdminPageState extends State<MasterAdminPage> {
       appBar: AppBar(
         title: const Text('Master Admin Console'),
         actions: [
+          FilledButton.icon(
+            onPressed: _openCreateClientDialog,
+            icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+            label: const Text('Create Client'),
+          ),
+          const SizedBox(width: 8),
           IconButton(
             onPressed: _load,
             icon: const Icon(Icons.refresh_rounded),
