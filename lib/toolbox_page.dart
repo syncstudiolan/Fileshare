@@ -1,4 +1,5 @@
 import 'app_top_notice.dart';
+import 'desktop_dsc_validator.dart';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -26,10 +27,11 @@ class FileShareToolboxPage extends StatefulWidget {
 
 class _ToolEntry {
   const _ToolEntry(this.name,this.description,this.icon,
-      {this.available=false,this.acceptsImages=false});
+      {this.available=false,this.acceptsImages=false,
+       this.desktopOnly=false,this.mobileOnly=false});
   final String name,description;
   final IconData icon;
-  final bool available,acceptsImages;
+  final bool available,acceptsImages,desktopOnly,mobileOnly;
 }
 
 const _entries=[
@@ -41,8 +43,10 @@ const _entries=[
     Icons.folder_shared_outlined,available:true),
   _ToolEntry('File Share Doc','Open documents, edit Word/Excel/PowerPoint text, save copies',
     Icons.description_outlined,available:true),
+  _ToolEntry('PDF Signature Validation','Verify PDF digital signatures (DSC), unlock protected PDFs, export visual copy',
+    Icons.verified_user_outlined,available:true,desktopOnly:true),
   _ToolEntry('Advanced PDF Editing Tools','PDF tools: Android native suite, iPhone PDFKit editing and scanner',
-    Icons.picture_as_pdf_outlined,available:true),
+    Icons.picture_as_pdf_outlined,available:true,mobileOnly:true),
 ];
 
 class _FileShareToolboxPageState extends State<FileShareToolboxPage> {
@@ -113,6 +117,19 @@ class _FileShareToolboxPageState extends State<FileShareToolboxPage> {
         return;
       }
     }
+    if (Platform.isWindows || Platform.isMacOS) {
+      final pdfPath = (selected.length == 1 && !_isImage(selected.first))
+          ? selected.first
+          : null;
+      final pdfName = pdfPath == null
+          ? null
+          : (widget.sourceName ?? pdfPath.split(Platform.pathSeparator).last);
+      if (!mounted) return;
+      await Navigator.of(context).push(fadePage<void>(
+        DesktopPdfDscPage(sourcePath: pdfPath, sourceName: pdfName),
+      ));
+      return;
+    }
     try{
       await const MethodChannel('file_share.native').invokeMethod<void>(
         'openUpstreamPdfTools',{
@@ -138,6 +155,11 @@ class _FileShareToolboxPageState extends State<FileShareToolboxPage> {
     if(entry.name=='File Share'){
       await Navigator.of(context).push(fadePage<void>(LanFolderSharePage(
         sourcePath: widget.sourcePath, sourceName: widget.sourceName)));
+      return;
+    }
+    if(entry.name=='PDF Signature Validation'){
+      await Navigator.of(context).push(fadePage<void>(DesktopPdfDscPage(
+        sourcePath:widget.sourcePath,sourceName:widget.sourceName)));
       return;
     }
     if(entry.name=='Advanced PDF Editing Tools'){
@@ -184,9 +206,13 @@ class _FileShareToolboxPageState extends State<FileShareToolboxPage> {
     final width=MediaQuery.sizeOf(context).width;
     final wide=width>820;
     final query=_search.text.trim().toLowerCase();
-    final visible=_entries.where((x)=>
-      x.name.toLowerCase().contains(query) ||
-      x.description.toLowerCase().contains(query)).toList();
+    final isDesktop=Platform.isWindows||Platform.isMacOS||Platform.isLinux;
+    final visible=_entries.where((x){
+      if(isDesktop && x.mobileOnly)return false;
+      if(!isDesktop && x.desktopOnly)return false;
+      return x.name.toLowerCase().contains(query) ||
+        x.description.toLowerCase().contains(query);
+    }).toList();
     return Scaffold(
       appBar:AppBar(title:const Text('Toolbox')),
       body:Container(

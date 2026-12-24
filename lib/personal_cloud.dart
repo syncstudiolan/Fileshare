@@ -40,11 +40,87 @@ class CloudUploadJob {
 }
 
 
+class CloudPricingPlan {
+  const CloudPricingPlan({
+    required this.id,
+    required this.name,
+    required this.durationDays,
+    required this.price,
+  });
+  final String id, name;
+  final int durationDays, price;
+
+  String get durationLabel =>
+      durationDays == 0 ? 'Lifetime' : '$durationDays days';
+
+  static CloudPricingPlan fromJson(Map<String, dynamic> raw) => CloudPricingPlan(
+    id: (raw['id'] as String?) ?? '',
+    name: (raw['name'] as String?) ?? '',
+    durationDays: (raw['durationDays'] as num?)?.toInt() ?? 30,
+    price: (raw['price'] as num?)?.toInt() ?? 0,
+  );
+}
+
+class CloudAdminSettings {
+  const CloudAdminSettings({
+    required this.pricingMonthly,
+    required this.pricingYearly,
+    required this.pricingLifetime,
+    required this.activeCloudUrl,
+    this.plans = const [],
+  });
+  final int pricingMonthly, pricingYearly, pricingLifetime;
+  final String activeCloudUrl;
+  final List<CloudPricingPlan> plans;
+
+  static CloudAdminSettings fromJson(Map<String, dynamic> raw) {
+    final rawPlans = raw['plans'];
+    final plans = rawPlans is List
+        ? rawPlans
+            .whereType<Map<String, dynamic>>()
+            .map(CloudPricingPlan.fromJson)
+            .toList()
+        : const <CloudPricingPlan>[];
+    return CloudAdminSettings(
+      pricingMonthly: (raw['pricingMonthly'] as num?)?.toInt() ?? 0,
+      pricingYearly: (raw['pricingYearly'] as num?)?.toInt() ?? 0,
+      pricingLifetime: (raw['pricingLifetime'] as num?)?.toInt() ?? 0,
+      activeCloudUrl: (raw['activeCloudUrl'] as String?) ?? '',
+      plans: plans,
+    );
+  }
+}
+
+class ManagedDeviceInfo {
+  const ManagedDeviceInfo({
+    required this.deviceId,
+    required this.deviceName,
+    required this.platform,
+    required this.ipAddress,
+    required this.localIp,
+    required this.networkType,
+    required this.lastSeenAt,
+  });
+  final String deviceId, deviceName, platform, ipAddress, localIp, networkType;
+  final int lastSeenAt;
+
+  static ManagedDeviceInfo fromJson(Map<String, dynamic> raw) => ManagedDeviceInfo(
+    deviceId: (raw['deviceId'] as String?) ?? '',
+    deviceName: (raw['deviceName'] as String?) ?? '',
+    platform: (raw['platform'] as String?) ?? '',
+    ipAddress: (raw['ipAddress'] as String?) ?? '',
+    localIp: (raw['localIp'] as String?) ?? '',
+    networkType: (raw['networkType'] as String?) ?? '',
+    lastSeenAt: (raw['lastSeenAt'] as num?)?.toInt() ?? 0,
+  );
+}
+
 class ManagedCloudUser {
   const ManagedCloudUser({
     required this.id,
     required this.email,
     required this.name,
+    this.phone = '',
     required this.role,
     required this.status,
     required this.licensePlan,
@@ -53,27 +129,42 @@ class ManagedCloudUser {
     required this.dailyQuotaBytes,
     required this.qrUsedBytes,
     required this.transferUsedBytes,
+    required this.lastPasswordResetAt,
+    this.devices = const [],
     required this.createdAt,
   });
-  final String id, email, name, role, status, licensePlan;
+  final String id, email, name, phone, role, status, licensePlan;
   final int licensePrice, dailyQuotaBytes, qrUsedBytes, transferUsedBytes, createdAt;
-  final int? licenseExpiresAt;
+  final int? licenseExpiresAt, lastPasswordResetAt;
+  final List<ManagedDeviceInfo> devices;
   int get totalUsedBytes => qrUsedBytes + transferUsedBytes;
 
-  static ManagedCloudUser fromJson(Map<String, dynamic> raw) => ManagedCloudUser(
-    id: (raw['id'] as String?) ?? '',
-    email: (raw['email'] as String?) ?? '',
-    name: (raw['name'] as String?) ?? '',
-    role: (raw['role'] as String?) ?? 'user',
-    status: (raw['status'] as String?) ?? 'pending',
-    licensePlan: (raw['licensePlan'] as String?) ?? 'monthly',
-    licensePrice: (raw['licensePrice'] as num?)?.toInt() ?? 0,
-    licenseExpiresAt: (raw['licenseExpiresAt'] as num?)?.toInt(),
-    dailyQuotaBytes: (raw['dailyQuotaBytes'] as num?)?.toInt() ?? (200 * 1024 * 1024),
-    qrUsedBytes: (raw['qrUsedBytes'] as num?)?.toInt() ?? 0,
-    transferUsedBytes: (raw['transferUsedBytes'] as num?)?.toInt() ?? 0,
-    createdAt: (raw['createdAt'] as num?)?.toInt() ?? 0,
-  );
+  static ManagedCloudUser fromJson(Map<String, dynamic> raw) {
+    final rawDevices = raw['devices'];
+    final devices = rawDevices is List
+        ? rawDevices
+            .whereType<Map<String, dynamic>>()
+            .map(ManagedDeviceInfo.fromJson)
+            .toList()
+        : const <ManagedDeviceInfo>[];
+    return ManagedCloudUser(
+      id: (raw['id'] as String?) ?? '',
+      email: (raw['email'] as String?) ?? '',
+      name: (raw['name'] as String?) ?? '',
+      phone: (raw['phone'] as String?) ?? '',
+      role: (raw['role'] as String?) ?? 'user',
+      status: (raw['status'] as String?) ?? 'pending',
+      licensePlan: (raw['licensePlan'] as String?) ?? 'monthly',
+      licensePrice: (raw['licensePrice'] as num?)?.toInt() ?? 0,
+      licenseExpiresAt: (raw['licenseExpiresAt'] as num?)?.toInt(),
+      dailyQuotaBytes: (raw['dailyQuotaBytes'] as num?)?.toInt() ?? (200 * 1024 * 1024),
+      qrUsedBytes: (raw['qrUsedBytes'] as num?)?.toInt() ?? 0,
+      transferUsedBytes: (raw['transferUsedBytes'] as num?)?.toInt() ?? 0,
+      lastPasswordResetAt: (raw['lastPasswordResetAt'] as num?)?.toInt(),
+      devices: devices,
+      createdAt: (raw['createdAt'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 class PersonalCloud extends ChangeNotifier {
@@ -199,13 +290,64 @@ class PersonalCloud extends ChangeNotifier {
     return Uri(scheme: 'https', host: uri.host);
   }
 
+  Future<Map<String, String>> _deviceTelemetry() async {
+    var deviceId = '';
+    try {
+      deviceId = (await _secrets.read(key: 'personal_device_id')) ?? '';
+      if (deviceId.isEmpty) {
+        deviceId = '${Platform.operatingSystem}_${DateTime.now().microsecondsSinceEpoch}';
+        await _secrets.write(key: 'personal_device_id', value: deviceId);
+      }
+    } catch (_) {
+      deviceId = Platform.localHostname;
+    }
+    var localIp = '';
+    var networkType = '';
+    try {
+      final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+      for (final iface in ifaces) {
+        for (final addr in iface.addresses) {
+          if (!addr.isLoopback) {
+            localIp = addr.address;
+            final lower = iface.name.toLowerCase();
+            if (lower.contains('wi-fi') || lower.contains('wifi') || lower.contains('wlan') || lower == 'en0') {
+              networkType = 'Wi-Fi';
+            } else if (lower.contains('eth') || lower.contains('en')) {
+              networkType = 'Ethernet';
+            } else {
+              networkType = iface.name;
+            }
+            break;
+          }
+        }
+        if (localIp.isNotEmpty) break;
+      }
+    } catch (_) {}
+    return {
+      'deviceId': deviceId,
+      'deviceName': Platform.localHostname,
+      'platform': Platform.operatingSystem,
+      'localIp': localIp,
+      'networkType': networkType,
+    };
+  }
+
   Future<Map<String, dynamic>> _request(
     Uri host, String token, String method, String path,
     [Map<String, dynamic>? payload]) async {
+    final sendTelemetry = path == '/v1/auth/me' || path == '/v1/auth/login';
+    final telemetry = sendTelemetry ? await _deviceTelemetry() : const <String, String>{};
     return SecureHttp.run((client) async {
       final request = await client.openUrl(method, host.resolve(path));
       if(token.isNotEmpty) request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ' + token);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (sendTelemetry) {
+        request.headers.set('x-device-id', telemetry['deviceId'] ?? '');
+        request.headers.set('x-device-name', telemetry['deviceName'] ?? '');
+        request.headers.set('x-device-platform', telemetry['platform'] ?? '');
+        request.headers.set('x-device-local-ip', telemetry['localIp'] ?? '');
+        request.headers.set('x-device-network', telemetry['networkType'] ?? '');
+      }
       if(payload != null){
         request.headers.contentType=ContentType.json;
         request.add(utf8.encode(jsonEncode(payload)));
@@ -271,29 +413,80 @@ class PersonalCloud extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<Uri> _resolveActiveCloudHost() async {
+    final saved = await _secrets.read(key: 'central_active_cloud_url');
+    var base = (saved != null && saved.trim().isNotEmpty)
+        ? _validWorker(saved)
+        : _validWorker(defaultCentralCloudUrl);
+    try {
+      final cfg = await _request(base, '', 'GET', '/v1/cloud/config');
+      final next = cfg['activeCloudUrl'];
+      if (next is String && next.trim().isNotEmpty) {
+        final nextUri = _validWorker(next);
+        if (nextUri.origin != base.origin) {
+          await _secrets.write(key: 'central_active_cloud_url', value: nextUri.origin);
+          base = nextUri;
+        }
+      }
+    } catch (_) {}
+    return base;
+  }
+
+  Future<void> _syncActiveCloudUrlFromResponse(Map<String, dynamic> data) async {
+    final next = data['activeCloudUrl'];
+    if (next is String && next.trim().isNotEmpty) {
+      try {
+        final nextUri = _validWorker(next);
+        await _secrets.write(key: 'central_active_cloud_url', value: nextUri.origin);
+        if (nextUri.origin != _host?.origin) {
+          _host = nextUri;
+          await _secrets.write(key: 'personal_worker_url', value: nextUri.origin);
+        }
+      } catch (_) {}
+    }
+  }
+
   Future<String> signUpCentral({
     required String email,
     required String password,
     String name = '',
+    String phone = '',
   }) async {
-    final host = _validWorker(defaultCentralCloudUrl);
+    final host = await _resolveActiveCloudHost();
     final data = await _request(host, '', 'POST', '/v1/auth/signup', {
       'email': email.trim().toLowerCase(),
       'password': password,
       'name': name.trim(),
+      if (phone.trim().isNotEmpty) 'phone': phone.trim(),
     });
     return (data['message'] as String?) ??
         'Signup request sent! Master Admin approval is required before login.';
   }
 
   Future<void> loginCentral(String email, String password) async {
-    final host = _validWorker(defaultCentralCloudUrl);
+    final host = await _resolveActiveCloudHost();
     final data = await _request(host, '', 'POST', '/v1/auth/login', {
       'email': email.trim().toLowerCase(),
       'password': password,
     });
-    await _acceptLogin(data, host);
+    await _syncActiveCloudUrlFromResponse(data);
+    await _acceptLogin(data, _host ?? host);
     await refreshFiles();
+  }
+
+  Future<Map<String, dynamic>> forgotPassword(String email) async {
+    final host = _host ?? await _resolveActiveCloudHost();
+    return _request(host, '', 'POST', '/v1/auth/forgot-password', {
+      'email': email.trim().toLowerCase(),
+    });
+  }
+
+  Future<void> resetPasswordWithToken(String token, String newPassword) async {
+    final host = _host ?? await _resolveActiveCloudHost();
+    await _request(host, '', 'POST', '/v1/auth/reset-password', {
+      'token': token.trim(),
+      'newPassword': newPassword,
+    });
   }
 
   Future<void> verifyIfNeeded({bool force = false}) async {
@@ -302,6 +495,7 @@ class PersonalCloud extends ChangeNotifier {
     if (!force && now - _lastVerifiedAt < 24 * 3600 * 1000) return;
     try {
       final data = await _request(_host!, _sessionToken!, 'GET', '/v1/auth/me');
+      await _syncActiveCloudUrlFromResponse(data);
       final userMap = data['user'] is Map<String, dynamic>
           ? data['user'] as Map<String, dynamic>
           : null;
@@ -324,6 +518,62 @@ class PersonalCloud extends ChangeNotifier {
     }
   }
 
+  Future<CloudAdminSettings> adminGetSettings() async {
+    final data = await _call('GET', '/v1/admin/settings');
+    final raw = data['settings'];
+    if (raw is Map<String, dynamic>) return CloudAdminSettings.fromJson(raw);
+    return const CloudAdminSettings(
+      pricingMonthly: 0, pricingYearly: 0, pricingLifetime: 0, activeCloudUrl: '');
+  }
+
+  Future<CloudAdminSettings> adminSaveSettings({
+    int? pricingMonthly,
+    int? pricingYearly,
+    int? pricingLifetime,
+    String? activeCloudUrl,
+  }) async {
+    final data = await _call('POST', '/v1/admin/settings', {
+      if (pricingMonthly != null) 'pricingMonthly': pricingMonthly,
+      if (pricingYearly != null) 'pricingYearly': pricingYearly,
+      if (pricingLifetime != null) 'pricingLifetime': pricingLifetime,
+      if (activeCloudUrl != null) 'activeCloudUrl': activeCloudUrl.trim(),
+    });
+    if (activeCloudUrl != null && activeCloudUrl.trim().isNotEmpty) {
+      final nextUri = _validWorker(activeCloudUrl.trim());
+      await _secrets.write(key: 'central_active_cloud_url', value: nextUri.origin);
+    }
+    final raw = data['settings'];
+    if (raw is Map<String, dynamic>) return CloudAdminSettings.fromJson(raw);
+    return const CloudAdminSettings(
+      pricingMonthly: 0, pricingYearly: 0, pricingLifetime: 0, activeCloudUrl: '');
+  }
+
+  Future<CloudAdminSettings> adminSavePlan({
+    String? id,
+    required String name,
+    required int durationDays,
+    required int price,
+  }) async {
+    final data = await _call('POST', '/v1/admin/plans', {
+      if (id != null && id.isNotEmpty) 'id': id,
+      'name': name.trim(),
+      'durationDays': durationDays,
+      'price': price,
+    });
+    final raw = data['settings'];
+    if (raw is Map<String, dynamic>) return CloudAdminSettings.fromJson(raw);
+    return const CloudAdminSettings(
+      pricingMonthly: 0, pricingYearly: 0, pricingLifetime: 0, activeCloudUrl: '');
+  }
+
+  Future<CloudAdminSettings> adminDeletePlan(String id) async {
+    final data = await _call('DELETE', '/v1/admin/plans/$id');
+    final raw = data['settings'];
+    if (raw is Map<String, dynamic>) return CloudAdminSettings.fromJson(raw);
+    return const CloudAdminSettings(
+      pricingMonthly: 0, pricingYearly: 0, pricingLifetime: 0, activeCloudUrl: '');
+  }
+
   Future<List<ManagedCloudUser>> adminListUsers() async {
     final data = await _call('GET', '/v1/admin/users');
     final raw = data['users'];
@@ -335,11 +585,13 @@ class PersonalCloud extends ChangeNotifier {
   Future<void> adminApproveUser(
     String userId, {
     required String licensePlan,
+    int? durationDays,
     required int licensePrice,
     required int dailyQuotaBytes,
   }) async {
     await _call('POST', '/v1/admin/users/$userId/approve', {
       'licensePlan': licensePlan,
+      if (durationDays != null) 'durationDays': durationDays,
       'licensePrice': licensePrice,
       'dailyQuotaBytes': dailyQuotaBytes,
     });
@@ -347,18 +599,26 @@ class PersonalCloud extends ChangeNotifier {
 
   Future<void> adminUpdateUser(
     String userId, {
+    String? name,
+    String? phone,
     String? status,
     String? licensePlan,
+    int? durationDays,
     int? licensePrice,
     int? dailyQuotaBytes,
+    String? newPassword,
     bool renewLicense = false,
     bool resetUsage = false,
   }) async {
     await _call('POST', '/v1/admin/users/$userId/update', {
+      if (name != null) 'name': name.trim(),
+      if (phone != null) 'phone': phone.trim(),
       if (status != null) 'status': status,
       if (licensePlan != null) 'licensePlan': licensePlan,
+      if (durationDays != null) 'durationDays': durationDays,
       if (licensePrice != null) 'licensePrice': licensePrice,
       if (dailyQuotaBytes != null) 'dailyQuotaBytes': dailyQuotaBytes,
+      if (newPassword != null && newPassword.isNotEmpty) 'newPassword': newPassword,
       if (renewLicense) 'renewLicense': true,
       if (resetUsage) 'resetUsage': true,
     });
@@ -372,7 +632,9 @@ class PersonalCloud extends ChangeNotifier {
     required String email,
     required String password,
     String name = '',
+    String phone = '',
     required String licensePlan,
+    int? durationDays,
     required int licensePrice,
     required int dailyQuotaBytes,
   }) async {
@@ -380,7 +642,9 @@ class PersonalCloud extends ChangeNotifier {
       'email': email.trim().toLowerCase(),
       'password': password,
       'name': name.trim(),
+      if (phone.trim().isNotEmpty) 'phone': phone.trim(),
       'licensePlan': licensePlan,
+      if (durationDays != null) 'durationDays': durationDays,
       'licensePrice': licensePrice,
       'dailyQuotaBytes': dailyQuotaBytes,
     });
@@ -816,15 +1080,38 @@ class PersonalCloud extends ChangeNotifier {
         onBytes:(count)=>onProgress?.call(count/size*0.98));
       onProgress?.call(1);
     }else{
-      var offset=0,part=1;
+      final parts = <({int part, int offset, int end})>[];
+      var offset=0, part=1;
       while(offset<size){
         final end=offset+chunk>size?size:offset+chunk;
-        await _uploadDevicePart(source,id,offset,end,true,part:part,
-          onBytes:(count)=>onProgress?.call((count/size).clamp(0.0,0.98).toDouble()));
+        parts.add((part: part, offset: offset, end: end));
         offset=end;
-        onProgress?.call((offset/size).clamp(0.0,0.98).toDouble());
         part++;
       }
+      final partBytes = <int, int>{};
+      var nextIdx = 0;
+      const maxConcurrency = 3;
+      Future<void> worker() async {
+        while (true) {
+          final idx = nextIdx++;
+          if (idx >= parts.length) return;
+          final p = parts[idx];
+          await _uploadDevicePart(source, id, p.offset, p.end, true,
+            part: p.part,
+            onBytes: (count) {
+              partBytes[p.part] = (count - p.offset).clamp(0, p.end - p.offset);
+              final total = partBytes.values.fold<int>(0, (a, b) => a + b);
+              onProgress?.call((total / size).clamp(0.0, 0.98).toDouble());
+            });
+          partBytes[p.part] = p.end - p.offset;
+          final total = partBytes.values.fold<int>(0, (a, b) => a + b);
+          onProgress?.call((total / size).clamp(0.0, 0.98).toDouble());
+        }
+      }
+      await Future.wait(List.generate(
+        parts.length < maxConcurrency ? parts.length : maxConcurrency,
+        (_) => worker(),
+      ));
       await _call('POST','/v1/owner/transfer/'+id+'/complete');
       onProgress?.call(1);
     }

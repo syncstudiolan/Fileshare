@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   email TEXT UNIQUE NOT NULL,
   name TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
   salt TEXT NOT NULL,
   hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user',
@@ -13,12 +14,53 @@ CREATE TABLE IF NOT EXISTS users (
   license_price INTEGER NOT NULL DEFAULT 0,
   license_expires_at INTEGER,
   daily_quota_bytes INTEGER NOT NULL DEFAULT 209715200,
+  last_password_reset_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   approved_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS users_status_idx
   ON users(status, created_at);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pricing_plans (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  duration_days INTEGER NOT NULL,
+  price INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_devices (
+  user_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  device_name TEXT NOT NULL DEFAULT '',
+  platform TEXT NOT NULL DEFAULT '',
+  ip_address TEXT NOT NULL DEFAULT '',
+  local_ip TEXT NOT NULL DEFAULT '',
+  network_type TEXT NOT NULL DEFAULT '',
+  last_seen_at INTEGER NOT NULL,
+  PRIMARY KEY(user_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS user_devices_seen_idx
+  ON user_devices(user_id, last_seen_at DESC);
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS password_resets_expiry
+  ON password_resets(expires_at);
 
 CREATE TABLE IF NOT EXISTS quota_usage (
   id TEXT PRIMARY KEY,

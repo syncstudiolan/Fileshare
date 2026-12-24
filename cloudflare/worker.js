@@ -28,10 +28,12 @@ const safeName = (name) => String(name).replace(/[\\/\x00-\x1f]/g, '_').slice(-1
 const guestCookie = (request) =>
   request.headers.get('cookie')?.match(/(?:^|;\s*)fs_guest=([a-zA-Z0-9-]{36})/)?.[1] ?? null;
 
-function licenseExpiryForPlan(plan, now) {
-  if (plan === 'monthly') return now + 30 * DAY;
+function licenseExpiryForPlan(plan, now, durationDays = null) {
+  if (durationDays === 0 || plan === 'lifetime' || plan === 'unlimited') return null;
+  if (Number.isFinite(durationDays) && durationDays > 0) {
+    return now + Math.round(durationDays) * DAY;
+  }
   if (plan === 'yearly') return now + 365 * DAY;
-  if (plan === 'lifetime' || plan === 'unlimited') return null;
   return now + 30 * DAY;
 }
 
@@ -465,18 +467,171 @@ function userProfileJson(actor, usage) {
   };
 }
 
+async function getAppSettings(env) {
+  const out = {
+    pricingMonthly: 0,
+    pricingYearly: 0,
+    pricingLifetime: 0,
+    activeCloudUrl: '',
+    plans: [],
+  };
+  try {
+    const [rows, planRows] = await Promise.all([
+      env.DB.prepare('SELECT key, value FROM app_settings').all(),
+      env.DB.prepare('SELECT id, name, duration_days, price FROM pricing_plans ORDER BY duration_days ASC, created_at ASC').all(),
+    ]);
+    for (const r of (rows.results || [])) {
+      if (r.key === 'pricing_monthly') out.pricingMonthly = Number(r.value) || 0;
+      if (r.key === 'pricing_yearly') out.pricingYearly = Number(r.value) || 0;
+      if (r.key === 'pricing_lifetime') out.pricingLifetime = Number(r.value) || 0;
+      if (r.key === 'active_cloud_url') out.activeCloudUrl = String(r.value || '');
+    }
+    const dbPlans = (planRows.results || []).map((p) => ({
+      id: p.id,
+      name: p.name,
+      durationDays: Number(p.duration_days) || 0,
+      price: Number(p.price) || 0,
+    }));
+    out.plans = dbPlans.length > 0 ? dbPlans : [
+      {id: 'monthly', name: '1 Month', durationDays: 30, price: out.pricingMonthly},
+      {id: 'yearly', name: '1 Year', durationDays: 365, price: out.pricingYearly},
+      {id: 'lifetime', name: 'Lifetime', durationDays: 0, price: out.pricingLifetime},
+    ];
+  } catch (_) {}
+  return out;
+}
+
+async function recordUserDevice(env, userId, request, meta = {}) {
+  try {
+    const deviceId = String(meta?.deviceId ?? request.headers.get('x-device-id') ?? '').trim().slice(0, 120);
+    if (!deviceId || !userId) return;
+    const deviceName = safeName(String(meta?.deviceName ?? request.headers.get('x-device-name') ?? '')).slice(0, 80);
+    const platform = String(meta?.platform ?? request.headers.get('x-device-platform') ?? '').trim().slice(0, 40);
+    const localIp = String(meta?.localIp ?? request.headers.get('x-device-local-ip') ?? '').trim().slice(0, 64);
+    const networkType = String(meta?.networkType ?? request.headers.get('x-device-network') ?? '').trim().slice(0, 40);
+    const ipAddress = String(request.headers.get('cf-connecting-ip') || '').trim().slice(0, 64);
+    const now = Date.now();
+    await env.DB.prepare(
+      'INSERT INTO user_devices(user_id,device_id,device_name,platform,ip_address,local_ip,network_type,last_seen_at) ' +
+      'VALUES(?,?,?,?,?,?,?,?) ' +
+      'ON CONFLICT(user_id,device_id) DO UPDATE SET ' +
+      'device_name=CASE WHEN excluded.device_name!=\'\' THEN excluded.device_name ELSE user_devices.device_name END,' +
+      'platform=CASE WHEN excluded.platform!=\'\' THEN excluded.platform ELSE user_devices.platform END,' +
+      'ip_address=CASE WHEN excluded.ip_address!=\'\' THEN excluded.ip_address ELSE user_devices.ip_address END,' +
+      'local_ip=CASE WHEN excluded.local_ip!=\'\' THEN excluded.local_ip ELSE user_devices.local_ip END,' +
+      'network_type=CASE WHEN excluded.network_type!=\'\' THEN excluded.network_type ELSE user_devices.network_type END,' +
+      'last_seen_at=excluded.last_seen_at'
+    ).bind(userId, deviceId, deviceName, platform, ipAddress, localIp, networkType, now).run();
+  } catch (_) {}
+}
+
+async function setAppSetting(env, key, value, now) {
+  await env.DB.prepare(
+    'INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ' +
+    'ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at'
+  ).bind(key, String(value), now).run();
+}
+
+async function sendResetEmailIfConfigured(env, toEmail, resetUrl) {
+  if (!env.RESEND_API_KEY) return false;
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer ' + env.RESEND_API_KEY,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: env.MAIL_FROM || 'File Share <onboarding@resend.dev>',
+        to: [toEmail],
+        subject: 'File Share — Password Reset Link',
+        text: 'Click this link to reset your File Share password (valid 1 hour): ' + resetUrl,
+      }),
+    });
+    return res.ok;
+  } catch (_) { return false; }
+}
+
 async function authApi(request, env, url) {
   if (url.pathname === '/v1/auth/me' && request.method === 'GET') {
     const actor = await resolveActor(request, env);
     if (!actor) return fail('Session expired: please log in again', 401);
     if (actor.denied) return fail(actor.error || 'Access denied', 403);
-    const usage = await getQuotaBreakdown(env, actor.userId);
+    await recordUserDevice(env, actor.userId, request);
+    const [usage, settings] = await Promise.all([
+      getQuotaBreakdown(env, actor.userId),
+      getAppSettings(env),
+    ]);
     return json({
       ok: true,
       email: actor.email,
       expiresAt: actor.expiresAt || Date.now() + AUTH_PERIOD,
+      activeCloudUrl: settings.activeCloudUrl || null,
       user: userProfileJson(actor, usage),
     });
+  }
+  if (request.method === 'POST' && url.pathname === '/v1/auth/forgot-password') {
+    const input = await request.json().catch(() => null);
+    const email = String(input?.email ?? '').trim().toLowerCase();
+    if (!/^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]+$/.test(email)) {
+      return fail('Valid email address required');
+    }
+    const now = Date.now();
+    let user = await env.DB.prepare('SELECT id, email, status FROM users WHERE email=?').bind(email).first();
+    const adminEmail = (env.MASTER_ADMIN_EMAIL || '').trim().toLowerCase();
+    if (!user && adminEmail && email === adminEmail && env.MASTER_ADMIN_PASSWORD) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      await env.DB.prepare(
+        'INSERT OR IGNORE INTO users(id,email,name,salt,hash,role,status,license_plan,license_price,daily_quota_bytes,created_at,updated_at,approved_at) ' +
+        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)'
+      ).bind('master_admin', email, 'Master Admin', b64url(salt),
+        await derivePassword(env.MASTER_ADMIN_PASSWORD, salt, env),
+        'master_admin', 'active', 'unlimited', 0, -1, now, now, now).run();
+      user = await env.DB.prepare('SELECT id, email, status FROM users WHERE email=?').bind(email).first();
+    }
+    if (!user || user.status === 'deleted') {
+      return fail('Account not found', 404);
+    }
+    const token = id().replace(/-/g, '') + id().replace(/-/g, '').slice(0, 12);
+    const expires = now + 3600 * 1000;
+    await env.DB.prepare(
+      'INSERT INTO password_resets(token,user_id,email,expires_at,created_at) VALUES(?,?,?,?,?)'
+    ).bind(token, user.id, email, expires, now).run();
+    const resetUrl = new URL('/reset-password?token=' + token, request.url).href;
+    const emailSent = await sendResetEmailIfConfigured(env, email, resetUrl);
+    return json({
+      ok: true,
+      emailSent,
+      resetToken: emailSent ? undefined : token,
+      resetUrl: emailSent ? undefined : resetUrl,
+      message: emailSent
+        ? 'Password reset link sent to ' + email
+        : 'Reset link generated (no mail provider configured; open link or use reset code).',
+    });
+  }
+  if (request.method === 'POST' && url.pathname === '/v1/auth/reset-password') {
+    const input = await request.json().catch(() => null);
+    const token = String(input?.token ?? '').trim();
+    const newPassword = input?.newPassword;
+    if (!token || typeof newPassword !== 'string' || newPassword.length < 6 || newPassword.length > 1024) {
+      return fail('Valid reset token and new password (6+ characters) required');
+    }
+    const now = Date.now();
+    const row = await env.DB.prepare(
+      'SELECT token, user_id, email, expires_at, used_at FROM password_resets WHERE token=?'
+    ).bind(token).first();
+    if (!row || row.used_at != null || row.expires_at <= now) {
+      return fail('Reset link expired or already used', 400);
+    }
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const hash = await derivePassword(newPassword, salt, env);
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET salt=?, hash=?, last_password_reset_at=?, updated_at=? WHERE id=?')
+        .bind(b64url(salt), hash, now, now, row.user_id),
+      env.DB.prepare('UPDATE password_resets SET used_at=? WHERE token=?')
+        .bind(now, token),
+    ]);
+    return json({ok: true, email: row.email, resetAt: now, message: 'Password updated successfully.'});
   }
   if (request.method !== 'POST' ||
       !['/v1/auth/register', '/v1/auth/signup', '/v1/auth/login'].includes(url.pathname)) {
@@ -509,10 +664,11 @@ async function authApi(request, env, url) {
     const now = Date.now();
     const userId = id();
     const salt = crypto.getRandomValues(new Uint8Array(16));
+    const phone = String(input?.phone ?? '').trim().slice(0, 32);
     await env.DB.prepare(
-      'INSERT INTO users(id,email,name,salt,hash,role,status,license_plan,license_price,daily_quota_bytes,created_at,updated_at) ' +
-      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?)'
-    ).bind(userId, email, displayName, b64url(salt),
+      'INSERT INTO users(id,email,name,phone,salt,hash,role,status,license_plan,license_price,daily_quota_bytes,created_at,updated_at) ' +
+      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)'
+    ).bind(userId, email, displayName, phone, b64url(salt),
       await derivePassword(password, salt, env),
       'user', 'pending', 'monthly', 0, QUOTA, now, now).run();
     return json({
@@ -548,36 +704,46 @@ async function authApi(request, env, url) {
     .bind(key).first();
   if ((attempts?.failures ?? 0) >= 8) return fail('Too many attempts; retry later', 429);
 
-  // Master Admin secret login bootstrap (single Cloudflare account owner).
+  // Master Admin secret login bootstrap (respects password resets if performed).
   const adminEmail = (env.MASTER_ADMIN_EMAIL || '').trim().toLowerCase();
   const adminPass = env.MASTER_ADMIN_PASSWORD || '';
-  if (adminEmail && adminPass && email === adminEmail && password === adminPass) {
-    await env.DB.prepare('DELETE FROM auth_attempts WHERE id=?').bind(key).run();
+  if (adminEmail && adminPass && email === adminEmail) {
     let adminRow = await env.DB.prepare('SELECT * FROM users WHERE email=?').bind(email).first();
-    if (!adminRow) {
-      const salt = crypto.getRandomValues(new Uint8Array(16));
-      const adminId = 'master_admin';
-      await env.DB.prepare(
-        'INSERT OR REPLACE INTO users(id,email,name,salt,hash,role,status,license_plan,license_price,daily_quota_bytes,created_at,updated_at,approved_at) ' +
-        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)'
-      ).bind(adminId, email, 'Master Admin', b64url(salt),
-        await derivePassword(password, salt, env),
-        'master_admin', 'active', 'unlimited', 0, -1, now, now, now).run();
-      adminRow = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(adminId).first();
+    const hasReset = adminRow && adminRow.last_password_reset_at != null;
+    const matchesSecret = !hasReset && password === adminPass;
+    const matchesResetHash = hasReset &&
+      (await derivePassword(password, from64(adminRow.salt), env)) === adminRow.hash;
+    if (matchesSecret || matchesResetHash) {
+      await env.DB.prepare('DELETE FROM auth_attempts WHERE id=?').bind(key).run();
+      if (!adminRow) {
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const adminId = 'master_admin';
+        await env.DB.prepare(
+          'INSERT OR REPLACE INTO users(id,email,name,salt,hash,role,status,license_plan,license_price,daily_quota_bytes,created_at,updated_at,approved_at) ' +
+          'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)'
+        ).bind(adminId, email, 'Master Admin', b64url(salt),
+          await derivePassword(password, salt, env),
+          'master_admin', 'active', 'unlimited', 0, -1, now, now, now).run();
+        adminRow = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(adminId).first();
+      }
+      const session = await makeSession(email, env, adminRow.id, 'master_admin');
+      const [usage, settings] = await Promise.all([
+        getQuotaBreakdown(env, adminRow.id),
+        getAppSettings(env),
+      ]);
+      return json({
+        ok: true,
+        email,
+        session: session.token,
+        expiresAt: session.exp,
+        activeCloudUrl: settings.activeCloudUrl || null,
+        user: userProfileJson({
+          userId: adminRow.id, email, name: adminRow.name, role: 'master_admin',
+          status: 'active', licensePlan: 'unlimited', licensePrice: 0,
+          licenseExpiresAt: null, dailyQuotaBytes: -1,
+        }, usage),
+      });
     }
-    const session = await makeSession(email, env, adminRow.id, 'master_admin');
-    const usage = await getQuotaBreakdown(env, adminRow.id);
-    return json({
-      ok: true,
-      email,
-      session: session.token,
-      expiresAt: session.exp,
-      user: userProfileJson({
-        userId: adminRow.id, email, name: adminRow.name, role: 'master_admin',
-        status: 'active', licensePlan: 'unlimited', licensePrice: 0,
-        licenseExpiresAt: null, dailyQuotaBytes: -1,
-      }, usage),
-    });
   }
 
   // Centralized multi-user table lookup.
@@ -607,12 +773,17 @@ async function authApi(request, env, url) {
       return fail('License expired. Contact Master Admin to renew.', 403);
     }
     const session = await makeSession(email, env, user.id, user.role);
-    const usage = await getQuotaBreakdown(env, user.id);
+    await recordUserDevice(env, user.id, request, input);
+    const [usage, settings] = await Promise.all([
+      getQuotaBreakdown(env, user.id),
+      getAppSettings(env),
+    ]);
     return json({
       ok: true,
       email,
       session: session.token,
       expiresAt: session.exp,
+      activeCloudUrl: settings.activeCloudUrl || null,
       user: userProfileJson({
         userId: user.id,
         email: user.email,
@@ -657,23 +828,87 @@ async function adminApi(request, env, url) {
   if (actor.role !== 'master_admin') return fail('Master Admin access required', 403);
 
   const now = Date.now();
+  if (url.pathname === '/v1/admin/settings' && request.method === 'GET') {
+    const settings = await getAppSettings(env);
+    return json({ok: true, settings});
+  }
+  if (url.pathname === '/v1/admin/settings' && request.method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    if (body.pricingMonthly != null) {
+      await setAppSetting(env, 'pricing_monthly', Math.max(0, Math.round(Number(body.pricingMonthly) || 0)), now);
+    }
+    if (body.pricingYearly != null) {
+      await setAppSetting(env, 'pricing_yearly', Math.max(0, Math.round(Number(body.pricingYearly) || 0)), now);
+    }
+    if (body.pricingLifetime != null) {
+      await setAppSetting(env, 'pricing_lifetime', Math.max(0, Math.round(Number(body.pricingLifetime) || 0)), now);
+    }
+    if (typeof body.activeCloudUrl === 'string') {
+      const trimmed = body.activeCloudUrl.trim();
+      if (trimmed && !/^https:\/\/[a-z0-9.-]+\.workers\.dev$/.test(trimmed)) {
+        return fail('Use a valid https://*.workers.dev URL');
+      }
+      await setAppSetting(env, 'active_cloud_url', trimmed, now);
+    }
+    return json({ok: true, settings: await getAppSettings(env)});
+  }
+
+  if (url.pathname === '/v1/admin/plans' && request.method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const planName = safeName(String(body?.name ?? '').trim()).slice(0, 60);
+    const durationDays = Math.max(0, Math.round(Number(body?.durationDays) || 0));
+    const price = Math.max(0, Math.round(Number(body?.price) || 0));
+    if (!planName) return fail('Plan name is required');
+    const planId = String(body?.id ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '') || id();
+    await env.DB.prepare(
+      'INSERT INTO pricing_plans(id,name,duration_days,price,created_at,updated_at) VALUES(?,?,?,?,?,?) ' +
+      'ON CONFLICT(id) DO UPDATE SET name=excluded.name,duration_days=excluded.duration_days,price=excluded.price,updated_at=excluded.updated_at'
+    ).bind(planId, planName, durationDays, price, now, now).run();
+    return json({ok: true, settings: await getAppSettings(env)});
+  }
+
+  const deletePlanMatch = url.pathname.match(/^\/v1\/admin\/plans\/([a-zA-Z0-9_-]+)$/);
+  if (deletePlanMatch && request.method === 'DELETE') {
+    await env.DB.prepare('DELETE FROM pricing_plans WHERE id=?').bind(deletePlanMatch[1]).run();
+    return json({ok: true, settings: await getAppSettings(env)});
+  }
+
   if (url.pathname === '/v1/admin/users' && request.method === 'GET') {
     const rows = await env.DB.prepare(
-      'SELECT id,email,name,role,status,license_plan,license_price,license_expires_at,' +
-      'daily_quota_bytes,created_at,updated_at,approved_at FROM users ORDER BY created_at DESC'
+      'SELECT id,email,name,phone,role,status,license_plan,license_price,license_expires_at,' +
+      'daily_quota_bytes,last_password_reset_at,created_at,updated_at,approved_at FROM users ORDER BY created_at DESC'
     ).all();
     const since = now - DAY;
-    const usageRows = await env.DB.prepare(
-      "SELECT user_id, " +
-      "COALESCE(SUM(CASE WHEN kind='qr' THEN bytes ELSE 0 END),0) AS qr_bytes, " +
-      "COALESCE(SUM(CASE WHEN kind='transfer' THEN bytes ELSE 0 END),0) AS transfer_bytes " +
-      'FROM quota_usage WHERE created_at>=? GROUP BY user_id'
-    ).bind(since).all();
+    const [usageRows, deviceRows] = await Promise.all([
+      env.DB.prepare(
+        "SELECT user_id, " +
+        "COALESCE(SUM(CASE WHEN kind='qr' THEN bytes ELSE 0 END),0) AS qr_bytes, " +
+        "COALESCE(SUM(CASE WHEN kind='transfer' THEN bytes ELSE 0 END),0) AS transfer_bytes " +
+        'FROM quota_usage WHERE created_at>=? GROUP BY user_id'
+      ).bind(since).all(),
+      env.DB.prepare(
+        'SELECT user_id,device_id,device_name,platform,ip_address,local_ip,network_type,last_seen_at ' +
+        'FROM user_devices ORDER BY last_seen_at DESC'
+      ).all().catch(() => ({results: []})),
+    ]);
     const usageMap = new Map();
     for (const u of (usageRows.results || [])) {
       usageMap.set(u.user_id, {
         qrUsedBytes: Number(u.qr_bytes || 0),
         transferUsedBytes: Number(u.transfer_bytes || 0),
+      });
+    }
+    const deviceMap = new Map();
+    for (const d of (deviceRows.results || [])) {
+      if (!deviceMap.has(d.user_id)) deviceMap.set(d.user_id, []);
+      deviceMap.get(d.user_id).push({
+        deviceId: d.device_id,
+        deviceName: d.device_name || '',
+        platform: d.platform || '',
+        ipAddress: d.ip_address || '',
+        localIp: d.local_ip || '',
+        networkType: d.network_type || '',
+        lastSeenAt: Number(d.last_seen_at || 0),
       });
     }
     const users = (rows.results || []).map((u) => {
@@ -682,6 +917,7 @@ async function adminApi(request, env, url) {
         id: u.id,
         email: u.email,
         name: u.name || '',
+        phone: u.phone || '',
         role: u.role,
         status: u.status,
         licensePlan: u.license_plan,
@@ -691,6 +927,8 @@ async function adminApi(request, env, url) {
         qrUsedBytes: usage.qrUsedBytes,
         transferUsedBytes: usage.transferUsedBytes,
         totalUsedBytes: usage.qrUsedBytes + usage.transferUsedBytes,
+        lastPasswordResetAt: u.last_password_reset_at ?? null,
+        devices: deviceMap.get(u.id) || [],
         createdAt: u.created_at,
         approvedAt: u.approved_at ?? null,
       };
@@ -703,6 +941,7 @@ async function adminApi(request, env, url) {
     const email = String(body?.email ?? '').trim().toLowerCase();
     const password = body?.password;
     const displayName = safeName(String(body?.name ?? '').trim()).slice(0, 80);
+    const phone = String(body?.phone ?? '').trim().slice(0, 32);
     if (!/^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]+$/.test(email) ||
         typeof password !== 'string' || password.length < 6 || password.length > 1024) {
       return fail('Valid email and password (at least 6 characters) required');
@@ -711,19 +950,20 @@ async function adminApi(request, env, url) {
     if (adminEmail && email === adminEmail) return fail('Reserved Master Admin email', 409);
     const existing = await env.DB.prepare('SELECT id FROM users WHERE email=?').bind(email).first();
     if (existing) return fail('User with this email already exists', 409);
-    const plan = ['monthly', 'yearly', 'lifetime'].includes(body?.licensePlan)
-      ? body.licensePlan : 'monthly';
+    const plan = safeName(String(body?.licensePlan ?? 'monthly').trim()).slice(0, 60) || 'monthly';
+    const durationDays = body?.durationDays != null && Number.isFinite(Number(body.durationDays))
+      ? Math.max(0, Math.round(Number(body.durationDays))) : null;
     const price = Number.isFinite(Number(body?.licensePrice))
       ? Math.max(0, Math.round(Number(body.licensePrice))) : 0;
     const quotaBytes = Number.isFinite(Number(body?.dailyQuotaBytes))
       ? Math.max(MB, Math.round(Number(body.dailyQuotaBytes))) : QUOTA;
-    const expiresAt = licenseExpiryForPlan(plan, now);
+    const expiresAt = licenseExpiryForPlan(plan, now, durationDays);
     const userId = id();
     const salt = crypto.getRandomValues(new Uint8Array(16));
     await env.DB.prepare(
-      'INSERT INTO users(id,email,name,salt,hash,role,status,license_plan,license_price,license_expires_at,daily_quota_bytes,created_at,updated_at,approved_at) ' +
-      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
-    ).bind(userId, email, displayName, b64url(salt),
+      'INSERT INTO users(id,email,name,phone,salt,hash,role,status,license_plan,license_price,license_expires_at,daily_quota_bytes,created_at,updated_at,approved_at) ' +
+      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+    ).bind(userId, email, displayName, phone, b64url(salt),
       await derivePassword(password, salt, env),
       'user', 'active', plan, price, expiresAt, quotaBytes, now, now, now).run();
     return json({
@@ -742,13 +982,14 @@ async function adminApi(request, env, url) {
   if (approveMatch && request.method === 'POST') {
     const userId = approveMatch[1];
     const body = await request.json().catch(() => ({}));
-    const plan = ['monthly', 'yearly', 'lifetime'].includes(body?.licensePlan)
-      ? body.licensePlan : 'monthly';
+    const plan = safeName(String(body?.licensePlan ?? 'monthly').trim()).slice(0, 60) || 'monthly';
+    const durationDays = body?.durationDays != null && Number.isFinite(Number(body.durationDays))
+      ? Math.max(0, Math.round(Number(body.durationDays))) : null;
     const price = Number.isFinite(Number(body?.licensePrice))
       ? Math.max(0, Math.round(Number(body.licensePrice))) : 0;
     const quotaBytes = Number.isFinite(Number(body?.dailyQuotaBytes))
       ? Math.max(MB, Math.round(Number(body.dailyQuotaBytes))) : QUOTA;
-    const expiresAt = licenseExpiryForPlan(plan, now);
+    const expiresAt = licenseExpiryForPlan(plan, now, durationDays);
     const res = await env.DB.prepare(
       "UPDATE users SET status='active', license_plan=?, license_price=?, " +
       'license_expires_at=?, daily_quota_bytes=?, approved_at=?, updated_at=? ' +
@@ -769,20 +1010,30 @@ async function adminApi(request, env, url) {
     const body = await request.json().catch(() => ({}));
     const status = ['pending', 'active', 'deactivated', 'deleted'].includes(body?.status)
       ? body.status : existing.status;
-    const plan = ['monthly', 'yearly', 'lifetime'].includes(body?.licensePlan)
-      ? body.licensePlan : existing.license_plan;
+    const nextName = typeof body?.name === 'string' ? safeName(body.name.trim()).slice(0, 80) : existing.name;
+    const nextPhone = typeof body?.phone === 'string' ? body.phone.trim().slice(0, 32) : (existing.phone || '');
+    const plan = typeof body?.licensePlan === 'string' && body.licensePlan.trim()
+      ? safeName(body.licensePlan.trim()).slice(0, 60) : existing.license_plan;
+    const durationDays = body?.durationDays != null && Number.isFinite(Number(body.durationDays))
+      ? Math.max(0, Math.round(Number(body.durationDays))) : null;
     const price = body?.licensePrice != null && Number.isFinite(Number(body.licensePrice))
       ? Math.max(0, Math.round(Number(body.licensePrice))) : existing.license_price;
     const quotaBytes = body?.dailyQuotaBytes != null && Number.isFinite(Number(body.dailyQuotaBytes))
       ? Math.max(MB, Math.round(Number(body.dailyQuotaBytes))) : existing.daily_quota_bytes;
     let expiresAt = existing.license_expires_at;
-    if (body?.renewLicense === true || body?.licensePlan != null) {
-      expiresAt = licenseExpiryForPlan(plan, now);
+    if (body?.renewLicense === true || body?.licensePlan != null || durationDays != null) {
+      expiresAt = licenseExpiryForPlan(plan, now, durationDays);
     }
     await env.DB.prepare(
-      'UPDATE users SET status=?, license_plan=?, license_price=?, license_expires_at=?, ' +
+      'UPDATE users SET name=?, phone=?, status=?, license_plan=?, license_price=?, license_expires_at=?, ' +
       'daily_quota_bytes=?, updated_at=? WHERE id=?'
-    ).bind(status, plan, price, expiresAt, quotaBytes, now, userId).run();
+    ).bind(nextName, nextPhone, status, plan, price, expiresAt, quotaBytes, now, userId).run();
+    if (typeof body?.newPassword === 'string' && body.newPassword.length >= 6) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      await env.DB.prepare(
+        'UPDATE users SET salt=?, hash=?, last_password_reset_at=?, updated_at=? WHERE id=?'
+      ).bind(b64url(salt), await derivePassword(body.newPassword, salt, env), now, now, userId).run();
+    }
     if (status !== 'active') {
       await env.DB.prepare('UPDATE qr_codes SET active=0 WHERE user_id=?')
         .bind(userId).run();
@@ -1193,6 +1444,23 @@ export default {
       const finished = url.pathname.match(/^\/v1\/guest\/finish\/([a-zA-Z0-9-]+)$/);
       if (finished && request.method === 'POST') {
         return finish(request, env, finished[1]);
+      }
+      if (url.pathname === '/v1/cloud/config' && request.method === 'GET') {
+        const settings = await getAppSettings(env);
+        return json({
+          ok: true,
+          activeCloudUrl: settings.activeCloudUrl || new URL(request.url).origin,
+          pricing: {
+            monthly: settings.pricingMonthly,
+            yearly: settings.pricingYearly,
+            lifetime: settings.pricingLifetime,
+          },
+        });
+      }
+      if (url.pathname === '/reset-password' && request.method === 'GET') {
+        const token = url.searchParams.get('token') || '';
+        const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reset Password — File Share</title></head><body style="font-family:system-ui,sans-serif;max-width:420px;margin:48px auto;padding:16px"><h2>Reset Password</h2><p>Enter your new password (at least 6 characters).</p><input id="p" type="password" placeholder="New password" style="width:100%;padding:10px;margin:8px 0;box-sizing:border-box"><button onclick="go()" style="padding:10px 18px;background:#087f87;color:#fff;border:0;border-radius:8px;cursor:pointer">Update Password</button><p id="m"></p><script>async function go(){const r=await fetch('/v1/auth/reset-password',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:${JSON.stringify(token)},newPassword:document.getElementById('p').value})});const d=await r.json();document.getElementById('m').textContent=d.ok?'Password updated! You can now log in.':(d.error||'Failed');}</script></body></html>`;
+        return new Response(html, {headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store'}});
       }
       if (url.pathname === '/health' && request.method === 'GET') {
         return json({ok: true, service: 'file-share', configured: true});

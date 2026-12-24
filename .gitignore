@@ -13,3 +13,4 @@ coverage/
 android/local.properties
 android/key.properties
 android/**/key.jks
+android/dsc-rust/target/

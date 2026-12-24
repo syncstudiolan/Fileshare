@@ -682,6 +682,17 @@ jobs:
           foreach ($required in @("$root/include/onnxruntime_cxx_api.h","$root/lib/onnxruntime.lib","$root/lib/onnxruntime.dll")) {
             if (-not (Test-Path $required)) { throw "ONNX dependency not ready: $required" }
           }
+      - name: Build Windows DSC Rust verifier DLL
+        if: matrix.group == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location android/dsc-rust
+          cargo build --release
+          Pop-Location
+          if (-not (Test-Path 'android/dsc-rust/target/release/fileshare_dsc.dll')) {
+            throw 'fileshare_dsc.dll missing after cargo build'
+          }
       - name: Build optimized Windows release bundle
         if: matrix.group == 'windows'
         env:
@@ -775,13 +786,52 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $bundle = 'build/windows/x64/runner/Release'
-          foreach ($required in @('file_share.exe','flutter_windows.dll')) {
+          foreach ($required in @(
+            'file_share.exe',
+            'flutter_windows.dll',
+            'desktop_drop_plugin.dll',
+            'file_selector_windows_plugin.dll',
+            'flutter_inappwebview_windows_plugin.dll',
+            'url_launcher_windows_plugin.dll',
+            'camera_windows_plugin.dll',
+            'WebView2Loader.dll'
+          )) {
             if (-not (Test-Path (Join-Path $bundle $required))) {
               throw "Missing required native app binary: $required"
             }
           }
           if (-not (Test-Path (Join-Path $bundle 'data'))) {
             throw 'Missing Flutter Windows data assets'
+          }
+          # Bundle app-local Microsoft-signed VC++ 2015-2022 x64 CRT DLLs next to
+          # file_share.exe (like LocalSend) so any Windows PC launches without missing DLLs.
+          $crtSearchRoots = @(
+            'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC',
+            'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC',
+            'C:\Windows\System32'
+          )
+          foreach ($dllName in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+            $foundDll = $null
+            foreach ($root in $crtSearchRoots) {
+              if (-not (Test-Path $root)) { continue }
+              if ($root -eq 'C:\Windows\System32') {
+                $candidate = Join-Path $root $dllName
+                if (Test-Path $candidate) { $foundDll = Get-Item $candidate; break }
+              } else {
+                $foundDll = Get-ChildItem $root -Recurse -File -Filter $dllName -ErrorAction SilentlyContinue |
+                  Where-Object { $_.FullName -match '\\x64\\Microsoft\.VC14\d\.CRT\\' } |
+                  Select-Object -First 1
+                if ($foundDll) { break }
+              }
+            }
+            if (-not $foundDll) {
+              throw "Required Microsoft VC++ CRT DLL not found on runner: $dllName"
+            }
+            $sig = Get-AuthenticodeSignature -FilePath $foundDll.FullName
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') {
+              throw "CRT DLL signature is not valid Microsoft: $($foundDll.FullName)"
+            }
+            Copy-Item $foundDll.FullName (Join-Path $bundle $dllName) -Force
           }
           # Official Microsoft bootstrapper, bundled IN the installer.
           # Never copy random CRT files to System32 or bypass a missing DLL.

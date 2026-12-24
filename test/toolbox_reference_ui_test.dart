@@ -12,12 +12,13 @@ void main(){
     expect(find.text('Signature Edit'),findsOneWidget);
     await tester.enterText(find.byType(TextField),'pdf');
     await tester.pumpAndSettle();
-    expect(find.text('Advanced PDF Editing Tools'),findsOneWidget);
+    expect(find.text('PDF Signature Validation'),findsOneWidget);
+    expect(find.text('Advanced PDF Editing Tools'),findsNothing);
     await tester.enterText(find.byType(TextField),'image');
     await tester.pump();
     expect(find.text('Image Editing'),findsOneWidget);
     expect(find.text('Signature Edit'),findsNothing);
-    expect(find.text('Advanced PDF Editing Tools'),findsNothing);
+    expect(find.text('PDF Signature Validation'),findsNothing);
   });
 
   testWidgets('Image Editing opens without a photo and shows Camera and Browse',
@@ -37,19 +38,14 @@ void main(){
     expect(find.byTooltip('Redo'),findsOneWidget);
   });
 
-  testWidgets('PDF Toolbox only opens the Android-native Advanced PDF editor',
+  testWidgets('Desktop PDF Toolbox opens PDF Signature Validation directly',
     (tester)async{
     await tester.pumpWidget(const MaterialApp(home:FileShareToolboxPage()));
     await tester.enterText(find.byType(TextField),'pdf');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Advanced PDF Editing Tools'));
-    // A transient top notice (not a modal); pumpAndSettle would advance
-    // the fake 5-second timer and dismiss it before the assertion.
-    await tester.pump();
-    expect(find.textContaining('Advanced PDF Pro ID Card Editor is currently Android only.'),findsOneWidget);
-    // Dispose the app-owned 5s notice timer before the test ends.
-    await tester.pump(const Duration(seconds:6));
-    expect(find.textContaining('Advanced PDF Pro ID Card Editor is currently Android only.'),findsNothing);
-
+    await tester.tap(find.text('PDF Signature Validation'));
+    await tester.pumpAndSettle();
+    expect(find.text('PDF Signature Validation (DSC)'),findsOneWidget);
+    expect(tester.takeException(),isNull);
   });
 }

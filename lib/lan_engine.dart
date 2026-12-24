@@ -147,6 +147,7 @@ class LanEngine extends ChangeNotifier {
   final List<LanFile> files = [];
   final List<QueuedLanBatch> queuedBatches = [];
   final Map<String, LanPeer> peers = {};
+  final Map<String, int> _disabledPeersUntilMs = {};
   final Set<String> _activePeers = {};
   final Map<String, DateTime> _attempts = {};
   ServerSocket? _server;
@@ -217,6 +218,75 @@ class LanEngine extends ChangeNotifier {
 
   void _notify() { if (!_disposed) notifyListeners(); }
 
+  void _pruneExpiredDisabledPeers() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final expired = _disabledPeersUntilMs.entries
+        .where((e) => e.value <= now)
+        .map((e) => e.key)
+        .toList();
+    if (expired.isNotEmpty) {
+      for (final k in expired) {
+        _disabledPeersUntilMs.remove(k);
+      }
+      _saveDisabledPeers();
+    }
+  }
+
+  bool isPeerDisabled(String peerId) {
+    _pruneExpiredDisabledPeers();
+    return _disabledPeersUntilMs.containsKey(peerId);
+  }
+
+  DateTime? peerDisabledUntil(String peerId) {
+    _pruneExpiredDisabledPeers();
+    final ms = _disabledPeersUntilMs[peerId];
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  List<LanPeer> get activePeers {
+    _pruneExpiredDisabledPeers();
+    return peers.values.where((p) => !_disabledPeersUntilMs.containsKey(p.id)).toList();
+  }
+
+  void disablePeer(String peerId, {Duration duration = const Duration(hours: 24)}) {
+    _disabledPeersUntilMs[peerId] = DateTime.now().add(duration).millisecondsSinceEpoch;
+    _saveDisabledPeers();
+    _notify();
+  }
+
+  void enablePeer(String peerId) {
+    if (_disabledPeersUntilMs.remove(peerId) != null) {
+      _saveDisabledPeers();
+      _notify();
+      _dispatchQueued();
+    }
+  }
+
+  void _saveDisabledPeers() {
+    if (testDeviceId != null) return;
+    unawaited(SharedPreferencesAsync()
+        .setString('lan_disabled_peers_v1', jsonEncode(_disabledPeersUntilMs))
+        .catchError((Object _) {}));
+  }
+
+  Future<void> _loadDisabledPeers() async {
+    if (testDeviceId != null) return;
+    try {
+      final raw = await SharedPreferencesAsync().getString('lan_disabled_peers_v1');
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        for (final entry in decoded.entries) {
+          final ms = (entry.value as num?)?.toInt();
+          if (entry.key is String && ms != null && ms > now) {
+            _disabledPeersUntilMs[entry.key as String] = ms;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
   // The UI and the cached background FlutterEngine can request start together.
   // Use one server/UDP listener rather than racing for the same ports.
   Future<void> start() {
@@ -245,6 +315,7 @@ class LanEngine extends ChangeNotifier {
       deviceNameConfigured = _deviceName?.trim().isNotEmpty == true;
     }
     await _restore();
+    await _loadDisabledPeers();
     await _loadQueue();
     await cleanExpired();
     await _bindReceiver();
@@ -888,7 +959,7 @@ class LanEngine extends ChangeNotifier {
   }
   void _dispatchQueued(){
     if(!started||_stopping!=null||queuedBatches.isEmpty||peers.isEmpty)return;
-    for(final peer in peers.values.toList()){
+    for(final peer in activePeers){
       if(_activePeers.add(peer.id)){
         unawaited(_deliverToPeer(peer).whenComplete(()=>_activePeers.remove(peer.id)));
       }
@@ -957,8 +1028,8 @@ class LanEngine extends ChangeNotifier {
   /// deleted during cleanup, only temporary received copies in the app inbox.
   Future<void> send(List<File> selected, Iterable<LanPeer> destinations,
       {String? batchId}) async {
-    final targets = destinations.toList();
-    if (targets.isEmpty) throw StateError('No LAN receiver is available.');
+    final targets = destinations.where((p) => !isPeerDisabled(p.id)).toList();
+    if (targets.isEmpty) throw StateError('No active LAN receiver is available.');
     final batch = batchId ?? newId();
     final tasks = <Future<void>>[];
     for (final file in selected) {
@@ -1011,15 +1082,14 @@ class LanEngine extends ChangeNotifier {
       _notify();
       var written = 0;
       var lastNotifyMs = 0;
-      await socket.addStream(source.openRead().map((chunk) {
-        written += chunk.length;
+      await socket.addStream(_fastFileStream(source, (delta) {
+        written += delta;
         record.done = written;
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         if (nowMs - lastNotifyMs >= 250 || written == record.size) {
           lastNotifyMs = nowMs;
           _notify();
         }
-        return chunk;
       }));
       await socket.flush();
       // The receiver acknowledges at the declared byte count. Keep the
@@ -1040,8 +1110,26 @@ class LanEngine extends ChangeNotifier {
     }
   }
 
+  Stream<List<int>> _fastFileStream(
+      File source, void Function(int delta) onChunk) async* {
+    const chunkSize = 512 * 1024;
+    final raf = await source.open(mode: FileMode.read);
+    try {
+      while (true) {
+        final chunk = await raf.read(chunkSize);
+        if (chunk.isEmpty) break;
+        onChunk(chunk.length);
+        yield chunk;
+      }
+    } finally {
+      await raf.close();
+    }
+  }
+
   Future<void> _accept(Socket socket) async {
-    IOSink? out;
+    RandomAccessFile? outRaf;
+    final writeBuf = BytesBuilder(copy: false);
+    const writeBufferThreshold = 512 * 1024;
     File? part;
     LanFile? record;
     // A socket's end-of-stream is NOT required to finish a file. Android
@@ -1054,12 +1142,23 @@ class LanEngine extends ChangeNotifier {
       var ready = false, got = 0, expected = -1;
       var alreadyDelivered = false;
       var lastNotifyMs = 0;
+      Future<void> flushWriteBuffer() async {
+        if (outRaf != null && writeBuf.isNotEmpty) {
+          await outRaf!.writeFrom(writeBuf.takeBytes());
+        }
+      }
+
       Future<void> store(List<int> bytes) async {
         if (bytes.isEmpty) return;
         if (got + bytes.length > expected) {
           throw const FormatException('More bytes than declared');
         }
-        if (!alreadyDelivered) out!.add(bytes);
+        if (!alreadyDelivered) {
+          writeBuf.add(bytes);
+          if (writeBuf.length >= writeBufferThreshold) {
+            await flushWriteBuffer();
+          }
+        }
         got += bytes.length;
         if (!alreadyDelivered) {
           record!.done = got;
@@ -1130,7 +1229,7 @@ class LanEngine extends ChangeNotifier {
             files.removeWhere((f) => f.incoming && f.id == id &&
               f.state != TransferState.delivered);
             part = File(destination + '.part');
-            out = part.openWrite();
+            outRaf = await part.open(mode: FileMode.write);
             record = LanFile(
               id: id, batch: safeFileName((meta['batch'] as String?) ?? id),
               name: name, path: destination,
@@ -1152,9 +1251,10 @@ class LanEngine extends ChangeNotifier {
         throw const SocketException('Incoming file incomplete');
       }
       if (!alreadyDelivered) {
-        await out!.flush();
-        await out.close();
-        out = null;
+        await flushWriteBuffer();
+        await outRaf!.flush();
+        await outRaf.close();
+        outRaf = null;
         await part!.rename(record!.path);
         record.state = TransferState.delivered;
         record.done = expected;
@@ -1184,7 +1284,7 @@ class LanEngine extends ChangeNotifier {
         await socket.flush();
       } catch (_) {}
     } finally {
-      try { await out?.close(); } catch (_) {}
+      try { await outRaf?.close(); } catch (_) {}
       if (record?.state != TransferState.delivered) {
         try {
           if (part != null && await part.exists()) await part.delete();

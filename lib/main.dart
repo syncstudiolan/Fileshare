@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:isolate';
+import 'package:archive/archive_io.dart';
 import 'file_share_text.dart';
 import 'text_transfer_card.dart';
 import 'dashboard_thumbnail.dart';
@@ -36,6 +38,8 @@ import 'cloudflare_provisioning.dart';
 import 'cloud_connect_guide_page.dart';
 import 'file_share_updates.dart';
 import 'app_top_notice.dart';
+import 'desktop_dsc_validator.dart';
+import 'fly_to_send_overlay.dart';
 import 'account_directory.dart';
 import 'master_admin_page.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -1022,6 +1026,7 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   final _key=GlobalKey<FormState>();
   final _name=TextEditingController();
+  final _phone=TextEditingController();
   final _email=TextEditingController();
   final _password=TextEditingController();
   final _workerUrl=TextEditingController();
@@ -1036,7 +1041,7 @@ class _LoginPageState extends State<LoginPage> {
     _email.text=cloud.accountEmail??'';
   }
   @override void dispose(){
-    _name.dispose();_email.dispose();_password.dispose();_workerUrl.dispose();
+    _name.dispose();_phone.dispose();_email.dispose();_password.dispose();_workerUrl.dispose();
     super.dispose();
   }
   Future<void> _enterDashboard()async{
@@ -1064,7 +1069,7 @@ class _LoginPageState extends State<LoginPage> {
     try{
       if(_register){
         final msg=await cloud.signUpCentral(
-          email:_email.text,password:_password.text,name:_name.text);
+          email:_email.text,password:_password.text,name:_name.text,phone:_phone.text);
         if(mounted)setState((){
           _pendingNotice=msg;
           _register=false;
@@ -1087,130 +1092,371 @@ class _LoginPageState extends State<LoginPage> {
     }finally{if(mounted)setState(()=>_busy=false);}
   }
 
+  Future<void> _openForgotPassword() async {
+    final emailCtrl = TextEditingController(text: _email.text.trim());
+    final tokenCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    String? stepMsg;
+    String? resetUrl;
+    var hasToken = false;
+    var busy = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: const Text('Reset Password'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: emailCtrl,
+                  enabled: !busy && !hasToken,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(labelText: 'Account Email'),
+                ),
+                if (hasToken) ...[
+                  const SizedBox(height: 10),
+                  if (resetUrl != null) ...[
+                    SelectableText('Reset Link: $resetUrl',
+                      style: const TextStyle(fontSize: 12)),
+                    const SizedBox(height: 6),
+                  ],
+                  TextField(
+                    controller: tokenCtrl,
+                    decoration: const InputDecoration(labelText: 'Reset Code / Token'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: passCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(labelText: 'New Password (6+ chars)'),
+                  ),
+                ],
+                if (stepMsg != null) ...[
+                  const SizedBox(height: 10),
+                  Text(stepMsg!, style: const TextStyle(fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+            if (!hasToken)
+              FilledButton(
+                onPressed: busy ? null : () async {
+                  setDialog(() { busy = true; stepMsg = null; });
+                  try {
+                    final res = await PersonalCloud.instance.forgotPassword(emailCtrl.text);
+                    setDialog(() {
+                      hasToken = true;
+                      resetUrl = res['resetUrl'] as String?;
+                      final tok = res['resetToken'] as String?;
+                      if (tok != null) tokenCtrl.text = tok;
+                      stepMsg = (res['message'] as String?) ?? 'Check your email for the reset link.';
+                    });
+                  } catch (e) {
+                    setDialog(() => stepMsg = e.toString().replaceFirst('Bad state: ', ''));
+                  } finally {
+                    setDialog(() => busy = false);
+                  }
+                },
+                child: const Text('Send Reset Link'),
+              )
+            else
+              FilledButton(
+                onPressed: busy ? null : () async {
+                  if (passCtrl.text.length < 6) {
+                    setDialog(() => stepMsg = 'Password must be at least 6 characters.');
+                    return;
+                  }
+                  setDialog(() { busy = true; stepMsg = null; });
+                  try {
+                    await PersonalCloud.instance.resetPasswordWithToken(
+                      tokenCtrl.text, passCtrl.text);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (mounted) {
+                      setState(() => _pendingNotice = 'Password reset complete! Log in with your new password.');
+                    }
+                  } catch (e) {
+                    setDialog(() => stepMsg = e.toString().replaceFirst('Bad state: ', ''));
+                  } finally {
+                    setDialog(() => busy = false);
+                  }
+                },
+                child: const Text('Update Password'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
-  Widget build(BuildContext context)=>Scaffold(
-    body:Container(
-      decoration:BoxDecoration(gradient:FileTheme.background(context)),
-      child:SafeArea(child:Column(children:[
-        Padding(padding:const EdgeInsets.symmetric(horizontal:16,vertical:8),
-          child:Row(children:[
-            IconButton(tooltip:'Back',onPressed:()=>Navigator.maybePop(context),
-              icon:const Icon(Icons.arrow_back_rounded)),
-            Expanded(child:Text('File Share Account',
-              style:Theme.of(context).textTheme.titleLarge)),
-            AppearanceButton(mode:widget.mode,onChange:widget.onMode),
-          ])),
-        Expanded(child:Center(child:ConstrainedBox(
-          constraints:const BoxConstraints(maxWidth:520),
-          child:ListView(shrinkWrap:true,
-            padding:const EdgeInsets.all(24),children:[
-              const Center(child:AppLogo(size:68)),
-              const SizedBox(height:22),
-              Text(_register?'Request account access':'Welcome back',
-                textAlign:TextAlign.center,style:TextStyle(
-                  fontSize:28,fontWeight:FontWeight.w800,
-                  color:FileTheme.foreground(context))),
-              const SizedBox(height:9),
-              Text(_register
-                  ? 'Sign up to send an access request to Master Admin. '
-                    'Once approved, you receive 200 MB daily cloud & QR access.'
-                  : 'Sign in with your approved account for Cloud & QR sharing, '
-                    'or continue offline for full-speed local LAN.',
-                textAlign:TextAlign.center,
-                style:TextStyle(color:FileTheme.muted(context),height:1.4)),
-              const SizedBox(height:24),
-              Form(key:_key,child:Column(children:[
-                if(_register)...[
-                  TextFormField(
-                    controller:_name,enabled:!_busy,
-                    decoration:const InputDecoration(
-                      labelText:'Full Name',
-                      prefixIcon:Icon(Icons.person_outline_rounded)),
+  Widget build(BuildContext context) {
+    final dark = FileTheme.dark(context);
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: Container(
+        decoration: BoxDecoration(gradient: FileTheme.background(context)),
+        child: SafeArea(
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.maybePop(context),
+                      icon: const Icon(Icons.arrow_back_rounded),
+                    ),
+                    Expanded(
+                      child: Text(
+                        'File Share Account',
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    if (!_register && PersonalCloud.instance.isMasterAdmin)
+                      IconButton(
+                        tooltip: _manualWorkerLogin
+                            ? 'Use Master Cloud URL'
+                            : 'Custom Server URL (Master Admin)',
+                        onPressed: _busy
+                            ? null
+                            : () => setState(() => _manualWorkerLogin = !_manualWorkerLogin),
+                        icon: Icon(
+                          _manualWorkerLogin
+                              ? Icons.cloud_done_rounded
+                              : Icons.dns_outlined,
+                          size: 20,
+                        ),
+                      ),
+                    AppearanceButton(mode: widget.mode, onChange: widget.onMode),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(20),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 440),
+                      child: Container(
+                        padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(
+                          color: dark
+                              ? const Color(0xFF151E2E).withValues(alpha: 0.92)
+                              : Colors.white.withValues(alpha: 0.95),
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(
+                            color: cs.outlineVariant.withValues(alpha: 0.35),
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: dark ? 0.35 : 0.08),
+                              blurRadius: 28,
+                              offset: const Offset(0, 12),
+                            ),
+                          ],
+                        ),
+                        child: Form(
+                          key: _key,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Center(child: AppLogo(size: 60)),
+                              const SizedBox(height: 16),
+                              Text(
+                                _register ? 'Request account access' : 'Welcome back',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w800,
+                                  color: FileTheme.foreground(context),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                _register
+                                    ? 'Sign up to request access from Master Admin.'
+                                    : 'Sign in for Cloud & QR sharing, or continue offline on LAN.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: FileTheme.muted(context),
+                                  height: 1.35,
+                                ),
+                              ),
+                              const SizedBox(height: 20),
+                              if (_register) ...[
+                                TextFormField(
+                                  controller: _name,
+                                  enabled: !_busy,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Full Name',
+                                    prefixIcon: Icon(Icons.person_outline_rounded),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                TextFormField(
+                                  controller: _phone,
+                                  enabled: !_busy,
+                                  keyboardType: TextInputType.phone,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Mobile Number (Optional)',
+                                    prefixIcon: Icon(Icons.phone_outlined),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                              ],
+                              if (_manualWorkerLogin &&
+                                  !_register &&
+                                  PersonalCloud.instance.isMasterAdmin) ...[
+                                TextFormField(
+                                  controller: _workerUrl,
+                                  enabled: !_register && !_busy,
+                                  keyboardType: TextInputType.url,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Custom Worker URL',
+                                    hintText: 'https://name.account.workers.dev',
+                                    prefixIcon: Icon(Icons.cloud_outlined),
+                                  ),
+                                  validator: (value) => _register
+                                      ? null
+                                      : ((value ?? '').contains('.workers.dev')
+                                          ? null
+                                          : 'Enter a valid *.workers.dev Worker URL'),
+                                ),
+                                const SizedBox(height: 12),
+                              ],
+                              TextFormField(
+                                controller: _email,
+                                enabled: !_busy,
+                                keyboardType: TextInputType.emailAddress,
+                                autofillHints: const [AutofillHints.email],
+                                decoration: const InputDecoration(
+                                  labelText: 'Email address',
+                                  prefixIcon: Icon(Icons.mail_outline_rounded),
+                                ),
+                                validator: (value) =>
+                                    RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                                            .hasMatch(value?.trim() ?? '')
+                                        ? null
+                                        : 'Enter valid email',
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                controller: _password,
+                                obscureText: _hidden,
+                                enabled: !_busy,
+                                autofillHints: [
+                                  _register
+                                      ? AutofillHints.newPassword
+                                      : AutofillHints.password
+                                ],
+                                decoration: InputDecoration(
+                                  labelText: 'Password (6+ characters)',
+                                  prefixIcon: const Icon(Icons.lock_outline_rounded),
+                                  suffixIcon: IconButton(
+                                    tooltip: _hidden ? 'Show password' : 'Hide password',
+                                    onPressed: () => setState(() => _hidden = !_hidden),
+                                    icon: Icon(_hidden
+                                        ? Icons.visibility_outlined
+                                        : Icons.visibility_off_outlined),
+                                  ),
+                                ),
+                                validator: (value) => (value ?? '').length >= 6
+                                    ? null
+                                    : 'Use at least 6 characters',
+                              ),
+                              const SizedBox(height: 16),
+                              if (_pendingNotice != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: Text(
+                                    _pendingNotice!,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: cs.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              if (_error != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: Text(
+                                    _error!,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(color: Colors.deepOrange),
+                                  ),
+                                ),
+                              SizedBox(
+                                height: 48,
+                                child: FilledButton(
+                                  onPressed: _busy ? null : _submit,
+                                  child: _busy
+                                      ? const SizedBox(
+                                          width: 22,
+                                          height: 22,
+                                          child: CircularProgressIndicator(strokeWidth: 2),
+                                        )
+                                      : Text(_register ? 'Sign Up' : 'Sign In'),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                height: 46,
+                                child: OutlinedButton.icon(
+                                  onPressed: _busy ? null : _enterDashboard,
+                                  icon: const Icon(Icons.wifi_tethering_rounded),
+                                  label: const Text('Continue Offline (LAN Only)'),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  TextButton(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => setState(() {
+                                              _register = !_register;
+                                              _error = null;
+                                            }),
+                                    child: Text(_register
+                                        ? 'Already approved? Sign In'
+                                        : 'New here? Sign Up'),
+                                  ),
+                                  if (!_register)
+                                    TextButton(
+                                      onPressed: _busy ? null : _openForgotPassword,
+                                      child: const Text('Forgot / Reset Password'),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  const SizedBox(height:12),
-                ],
-                if(_manualWorkerLogin && !_register)...[
-                  TextFormField(
-                    controller:_workerUrl,enabled:!_register&&!_busy,
-                    keyboardType:TextInputType.url,
-                    decoration:const InputDecoration(
-                      labelText:'Custom Worker URL',
-                      hintText:'https://name.account.workers.dev',
-                      prefixIcon:Icon(Icons.cloud_outlined)),
-                    validator:(value)=>_register?null:
-                      ((value??'').contains('.workers.dev')?null:
-                        'Enter a valid *.workers.dev Worker URL'),
-                  ),
-                  const SizedBox(height:12),
-                ],
-                TextFormField(
-                  controller:_email,enabled:!_busy,
-                  keyboardType:TextInputType.emailAddress,
-                  autofillHints:const [AutofillHints.email],
-                  decoration:const InputDecoration(labelText:'Email address',
-                    prefixIcon:Icon(Icons.mail_outline_rounded)),
-                  validator:(value)=>RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                    .hasMatch(value?.trim()??'')?null:'Enter valid email'),
-                const SizedBox(height:12),
-                TextFormField(controller:_password,
-                  obscureText:_hidden,enabled:!_busy,
-                  autofillHints:[_register?AutofillHints.newPassword:
-                    AutofillHints.password],
-                  decoration:InputDecoration(
-                    labelText:'Password (6+ characters)',
-                    prefixIcon:const Icon(Icons.lock_outline_rounded),
-                    suffixIcon:IconButton(
-                      tooltip:_hidden?'Show password':'Hide password',
-                      onPressed:()=>setState(()=>_hidden=!_hidden),
-                      icon:Icon(_hidden?Icons.visibility_outlined:
-                        Icons.visibility_off_outlined))),
-                  validator:(value)=>(value??'').length>=6?null:
-                    'Use at least 6 characters'),
-                const SizedBox(height:16),
-                if(_pendingNotice!=null)Padding(
-                  padding:const EdgeInsets.only(bottom:12),
-                  child:Text(_pendingNotice!,textAlign:TextAlign.center,
-                    style:TextStyle(color:Theme.of(context).colorScheme.primary,
-                      fontWeight:FontWeight.w600))),
-                if(_error!=null)Padding(
-                  padding:const EdgeInsets.only(bottom:10),
-                  child:Text(_error!,textAlign:TextAlign.center,
-                    style:const TextStyle(color:Colors.deepOrange))),
-                SizedBox(height:52,width:double.infinity,
-                  child:FilledButton(
-                    onPressed:_busy?null:_submit,
-                    child:_busy?const SizedBox(width:22,height:22,
-                      child:CircularProgressIndicator(strokeWidth:2)):
-                      Text(_register?'Sign Up (Request Approval)':'Login'))),
-                const SizedBox(height:11),
-                TextButton(
-                  onPressed:_busy?null:()=>setState((){
-                    _register=!_register;
-                    _error=null;
-                  }),
-                  child:Text(_register?'Already approved? Login':
-                    'New here? Create account')),
-                OutlinedButton.icon(
-                  onPressed:_busy?null:_enterDashboard,
-                  icon:const Icon(Icons.wifi_tethering_rounded),
-                  label:const Text('Continue Offline (LAN Only)')),
-                if(!_register)
-                  TextButton(
-                    onPressed:_busy?null:()=>setState(()=>
-                      _manualWorkerLogin=!_manualWorkerLogin),
-                    child:Text(_manualWorkerLogin
-                      ? 'Use centralized Master Cloud login'
-                      : 'Advanced: Use custom Worker URL')),
-              ])),
-              const SizedBox(height:10),
-              Text('Your login session stays encrypted on this device and '
-                'verifies license & daily quota every 24 hours.',
-                textAlign:TextAlign.center,
-                style:TextStyle(fontSize:12,color:FileTheme.muted(context))),
-            ])))),
-      ])),
-    ),
-  );
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /* Full UI design preview: all transfer items, counts, progress and devices
@@ -1551,9 +1797,18 @@ class FileCardOpenRouter {
 
   static Future<bool> openEditor(
     BuildContext context,String path,String name) async {
+    if (isPdf(name) && (Platform.isWindows || Platform.isMacOS)) {
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => DesktopPdfDscPage(
+          sourcePath: path,
+          sourceName: name,
+        ),
+      ));
+      return true;
+    }
     if(FileShareDocEngine.canEdit(name) ||
       (FileShareDocEngine.canView(name) &&
-        !isImage(name) && (!isPdf(name)||Platform.isWindows))){
+        !isImage(name) && !isPdf(name))){
       await Navigator.of(context).push(MaterialPageRoute<void>(
         builder:(_)=>FileShareDocPage(
           sourcePath:path,sourceName:name)));
@@ -1696,10 +1951,11 @@ class TransferCardInk extends InheritedWidget {
    Draw the side tail with the card itself so it scales on both platforms. */
 class TransferBubble extends StatelessWidget {
   const TransferBubble({super.key,required this.incoming,required this.child,
-    this.textOnly=false});
+    this.textOnly=false,this.mediaCard=false});
   final bool incoming;
   final Widget child;
   final bool textOnly;
+  final bool mediaCard;
 
   @override
   Widget build(BuildContext context) {
@@ -1714,17 +1970,19 @@ class TransferBubble extends StatelessWidget {
       final compact=width<760;
       // The file cards use most of the content width, with opposite gutters.
       final cardWidth=compact
-        ?width*(textOnly ? .85 : (incoming ? .91 : .895))
-        :(textOnly?490.0:(incoming?610.0:565.0));
+        ?width*(textOnly ? .85 : (mediaCard ? (incoming ? .78 : .76) : (incoming ? .91 : .895)))
+        :(textOnly?490.0:(mediaCard?(incoming?450.0:420.0):(incoming?610.0:565.0)));
       return Align(
         alignment:incoming?Alignment.centerLeft:Alignment.centerRight,
         child:SizedBox(width:cardWidth,
-          child:Padding(padding:const EdgeInsets.symmetric(vertical:10),
+          child:Padding(padding:EdgeInsets.symmetric(vertical:mediaCard?6:10),
             child:CustomPaint(
               painter:_TransferBubblePainter(incoming,fill,accent,dark),
               child:Padding(
-                padding:EdgeInsets.fromLTRB(incoming?16:13,
-                  textOnly?8:12,incoming?13:16,textOnly?8:12),
+                padding:mediaCard
+                  ?EdgeInsets.fromLTRB(incoming?17:5,5,incoming?5:17,5)
+                  :EdgeInsets.fromLTRB(incoming?16:13,
+                    textOnly?8:12,incoming?13:16,textOnly?8:12),
                 child:TransferCardInk(incoming:incoming,child:child)),
             ),
           ),
@@ -1792,32 +2050,18 @@ class TransferCardActions extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder:(context,constraints){
       if(actions.isEmpty)return const SizedBox.shrink();
-      final onGreen=TransferCardInk.isIncoming(context);
       final available=constraints.hasBoundedWidth
-        ?constraints.maxWidth:actions.length*44.0+7*(actions.length-1);
-      final gap=available<175?3.0:7.0;
+        ?constraints.maxWidth:actions.length*40.0+6*(actions.length-1);
+      final gap=available<175?2.0:6.0;
       final buttonWidth=((available-gap*(actions.length-1))/actions.length)
-        .clamp(24.0,44.0).toDouble();
-      return Align(alignment:Alignment.center,
+        .clamp(26.0,40.0).toDouble();
+      return Align(alignment:Alignment.centerRight,
         child:Row(mainAxisSize:MainAxisSize.min,
         children:[
         for(var i=0;i<actions.length;i++)...[
         if(i>0)SizedBox(width:gap),
-        Container(
-          width:buttonWidth,height:40,
-          decoration:BoxDecoration(
-            gradient:LinearGradient(
-              begin:Alignment.topLeft,end:Alignment.bottomRight,
-              colors:onGreen
-                ?const [Color(0xFF2B7954),Color(0xFF11452F)]
-                :FileTheme.dark(context)
-                  ?const [Color(0xFF245768),Color(0xFF103A47)]
-                  :const [Color(0xFFF0FCFF),Color(0xFFBCE8EC)]),
-            borderRadius:BorderRadius.circular(15),
-            boxShadow:[BoxShadow(
-              color:Colors.black.withValues(alpha:.20),
-              offset:const Offset(0,5),blurRadius:7)],
-          ),
+        SizedBox(
+          width:buttonWidth,height:36,
           child:Center(child:actions[i])),
       ],
     ]));
@@ -1831,14 +2075,12 @@ class TransferCardTime extends StatelessWidget {
   final Widget status;
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
     decoration: BoxDecoration(
       color: TransferCardInk.isIncoming(context)
-        ?Colors.white.withValues(alpha:.12)
-        :FileTheme.turquoise.withValues(alpha: .10),
-      boxShadow:[BoxShadow(color:Colors.black.withValues(alpha:.12),
-        offset:const Offset(0,2),blurRadius:5)],
-      borderRadius: BorderRadius.circular(22)),
+        ?Colors.white.withValues(alpha:.10)
+        :Colors.black.withValues(alpha:.05),
+      borderRadius: BorderRadius.circular(20)),
     child: Row(mainAxisSize: MainAxisSize.min, children: [
       Text(created.toLocal().toString().substring(11, 16),
         style: TextStyle(fontSize: 11,fontWeight:FontWeight.w700,
@@ -1870,7 +2112,15 @@ class LiveTransferCard extends StatelessWidget {
   static bool _photo(String name) {
     final n = name.toLowerCase();
     return n.endsWith('.jpg') || n.endsWith('.jpeg') ||
-      n.endsWith('.png') || n.endsWith('.webp') || n.endsWith('.gif');
+      n.endsWith('.png') || n.endsWith('.webp') || n.endsWith('.gif') ||
+      n.endsWith('.bmp');
+  }
+
+  static bool _video(String name) {
+    final n = name.toLowerCase();
+    return n.endsWith('.mp4') || n.endsWith('.mov') ||
+      n.endsWith('.mkv') || n.endsWith('.avi') || n.endsWith('.webm') ||
+      n.endsWith('.m4v');
   }
 
   Widget _visual(LanFile file) {
@@ -1955,73 +2205,164 @@ class LiveTransferCard extends StatelessWidget {
         (delivered ? FileTheme.pink : FileTheme.violet));
   }
 
+  Widget _mediaCard(BuildContext context, LanFile file,
+      {required String origin, required bool showHeaderInside}) {
+    final exists = File(file.path).existsSync();
+    final canUse = exists &&
+        (file.state == TransferState.delivered || !file.incoming);
+    final selected = isFileSelected?.call(file) ?? false;
+    final active = file.state == TransferState.sending ||
+        file.state == TransferState.receiving ||
+        file.state == TransferState.preparing;
+    final isVid = _video(file.name);
+    final isImg = _photo(file.name);
+
+    final media = isImg && exists
+        ? Image.file(
+            File(file.path),
+            fit: BoxFit.cover,
+            cacheWidth: 720,
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: true,
+            errorBuilder: (_, __, ___) => _mediaFallback(isVid),
+          )
+        : _mediaFallback(isVid);
+
+    final cardContent = DynamicMediaCardFrame(
+      imagePath: isImg && exists ? file.path : null,
+      isVideo: isVid,
+      fileName: file.name,
+      fileSizeText: _formatBytes(file.size),
+      mediaWidget: media,
+      headerIcon: incoming ? Icons.download_rounded : Icons.send_rounded,
+      headerOrigin: showHeaderInside ? origin : null,
+      headerTime: showHeaderInside ? file.created : null,
+      headerStatus: showHeaderInside ? _status(file) : null,
+      newBadge: (file.incoming && file.state == TransferState.delivered)
+          ? NewDownloadBadge(id: 'lan_${file.id}')
+          : null,
+      progress: active ? file.progress : null,
+      stateLabel: (active || file.state == TransferState.failed)
+          ? file.state.name
+          : null,
+      selected: selected,
+      selectionActive: fileSelectionActive,
+      compact: !showHeaderInside,
+      actions: [
+        if (file.incoming)
+          _OverlayActionSpec(
+            tooltip: 'Download',
+            icon: Icons.download_rounded,
+            onTap: canUse ? () => onSave(file) : null,
+          ),
+        _OverlayActionSpec(
+          tooltip: 'Delete',
+          icon: Icons.delete_outline_rounded,
+          onTap: () => onDelete(file),
+        ),
+        _OverlayActionSpec(
+          tooltip: 'Share',
+          icon: Icons.ios_share_rounded,
+          onTap: canUse ? () => onShare(file) : null,
+        ),
+        _OverlayActionSpec(
+          tooltip: 'Open in Tools',
+          icon: Icons.auto_fix_high_rounded,
+          onTap: canUse ? () => onTools(file) : null,
+        ),
+      ],
+    );
+
+    final tapTarget = GestureDetector(
+      key: ValueKey('lan-file-preview-${file.id}'),
+      onLongPress: onFileSelect == null ? null : () => onFileSelect!(file),
+      onTap: fileSelectionActive && onFileSelect != null
+          ? () => onFileSelect!(file)
+          : () => _preview(context, file),
+      child: cardContent,
+    );
+
+    if (!canUse) return tapTarget;
+    return Draggable<File>(
+      data: File(file.path),
+      feedback: Material(
+        elevation: 8,
+        borderRadius: BorderRadius.circular(14),
+        child: SizedBox(width: 120, height: 90, child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: media,
+        )),
+      ),
+      child: tapTarget,
+    );
+  }
+
+  Widget _mediaFallback(bool isVid) => Container(
+    decoration: BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: incoming
+            ? const [Color(0xFF1A4F38), Color(0xFF0D2B1F)]
+            : const [Color(0xFF285870), Color(0xFF143140)],
+      ),
+    ),
+    child: Center(
+      child: Icon(
+        isVid ? Icons.videocam_rounded : Icons.image_outlined,
+        color: Colors.white54,
+        size: 46,
+      ),
+    ),
+  );
+
   Widget _file(BuildContext context, LanFile file) {
+    if (_photo(file.name) || _video(file.name)) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: _mediaCard(context, file, origin: '', showHeaderInside: false),
+      );
+    }
     final active=file.state==TransferState.sending ||
       file.state==TransferState.receiving ||
       file.state==TransferState.preparing;
     return Padding(padding:const EdgeInsets.only(top:8),
       child:LayoutBuilder(builder:(context,constraints){
-        final compact=constraints.maxWidth<460;
-        final side=compact?(constraints.maxWidth<290?70.0:84.0):88.0;
         final selected=isFileSelected?.call(file)??false;
         final canDragOut=File(file.path).existsSync() &&
           (file.state==TransferState.delivered || !file.incoming);
-        final previewTap=GestureDetector(
-          key:ValueKey('lan-file-preview-${file.id}'),
-          onLongPress:onFileSelect==null?null:()=>onFileSelect!(file),
+        final card= _WhatsAppDocumentAttachment(
+          previewKey:ValueKey('lan-file-preview-${file.id}'),
+          fileName:file.name,
+          fileSizeText:_formatBytes(file.size),
+          incoming:incoming,
           onTap:fileSelectionActive&&onFileSelect!=null
             ?()=>onFileSelect!(file):()=>_preview(context,file),
-          child:Stack(children:[
-            SizedBox(width:side,height:side,child:_visual(file)),
-            if(fileSelectionActive)Positioned(right:2,top:2,
-              child:Icon(selected?Icons.check_circle_rounded:
-                Icons.radio_button_unchecked_rounded,
-                color:selected?FileTheme.turquoise:FileTheme.violet)),
-          ]));
-        final preview=canDragOut
-          ?Draggable<File>(
-              data:File(file.path),
-              feedback:Material(
-                elevation:6,
-                borderRadius:BorderRadius.circular(12),
-                child:SizedBox(width:side,height:side,child:_visual(file))),
-              child:previewTap)
-          :previewTap;
-        final details=Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          InkWell(onTap:()=>_preview(context,file),
-            child:Text(file.name,maxLines:2,overflow:TextOverflow.ellipsis,
-              style:TextStyle(fontSize:13,fontWeight:FontWeight.w700,
-                color:FileTheme.foreground(context)))),
-          const SizedBox(height:3),
-          Text(_formatBytes(file.size),
-            style:TextStyle(color:FileTheme.muted(context),fontSize:11)),
-          if(active||file.state==TransferState.failed)...[
-            const SizedBox(height:3),
-            Text(file.state.name,style:TextStyle(fontSize:10,
-              color:incoming?Colors.white:FileTheme.pink)),
-            if(active)LinearProgressIndicator(value:file.progress,minHeight:2),
-          ]
-        ]);
-        if(compact && constraints.maxWidth-side-10 < (incoming?110:85)){
-          return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-              preview,const SizedBox(width:10),Expanded(child:details)]),
-            const SizedBox(height:8),_buttons(context,file),
-          ]);
-        }
-        if(compact) return Row(
-          crossAxisAlignment:CrossAxisAlignment.start,children:[
-            preview,const SizedBox(width:10),
-            Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,
-              children:[details,const SizedBox(height:8),
-                _buttons(context,file)])),
-          ]);
-        return Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          preview,const SizedBox(width:10),
-          Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            details,const SizedBox(height:7),_buttons(context,file),
-          ]))
-        ]);
+          onLongPress:onFileSelect==null?null:()=>onFileSelect!(file),
+          selected:selected,
+          selectionActive:fileSelectionActive,
+          progress:active?file.progress:null,
+          stateLabel:(active||file.state==TransferState.failed)
+            ?file.state.name:null,
+          maxWidth:constraints.maxWidth,
+          actions:_buttons(context,file),
+        );
+        if(!canDragOut)return card;
+        return Draggable<File>(
+          data:File(file.path),
+          feedback:Material(
+            elevation:6,
+            borderRadius:BorderRadius.circular(14),
+            child:SizedBox(width:220,child:Padding(
+              padding:const EdgeInsets.all(8),
+              child:Row(mainAxisSize:MainAxisSize.min,children:[
+                _docTypeBadge(file.name),
+                const SizedBox(width:8),
+                Flexible(child:Text(file.name,maxLines:1,
+                  overflow:TextOverflow.ellipsis,
+                  style:const TextStyle(fontWeight:FontWeight.w700,fontSize:12))),
+              ])))),
+          child:card);
       }));
   }
 
@@ -2033,6 +2374,12 @@ class LiveTransferCard extends StatelessWidget {
       ? 'Unknown device' : first.peer.trim();
     final origin = incoming ? 'From $peer · Received' : 'Sent · Offline LAN';
     final delivered = items.every((f) => f.state == TransferState.delivered);
+    if (!multiple && (_photo(first.name) || _video(first.name))) {
+      return _BorderlessMediaBubble(
+        incoming: incoming,
+        child: _mediaCard(context, first, origin: origin, showHeaderInside: true),
+      );
+    }
     return TransferBubble(
       incoming: incoming,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -2084,7 +2431,24 @@ bool _isCloudImage(String name) {
   final lower=name.toLowerCase();
   return lower.endsWith('.jpg') || lower.endsWith('.jpeg') ||
     lower.endsWith('.png') || lower.endsWith('.webp') ||
-    lower.endsWith('.gif');
+    lower.endsWith('.gif') || lower.endsWith('.bmp');
+}
+
+bool _isVideoFile(String name) {
+  final lower = name.toLowerCase();
+  return lower.endsWith('.mp4') || lower.endsWith('.mov') ||
+    lower.endsWith('.mkv') || lower.endsWith('.avi') ||
+    lower.endsWith('.webm') || lower.endsWith('.m4v');
+}
+
+double _dynamicTitleSize(String name, double maxWidth) {
+  double size = maxWidth < 260 ? 11.5 : (maxWidth < 360 ? 12.2 : 13.0);
+  if (name.length > 36) {
+    size -= 1.6;
+  } else if (name.length > 24) {
+    size -= 0.8;
+  }
+  return size.clamp(10.0, 13.5).toDouble();
 }
 
 /// Preview images stream from the authenticated Worker to private app cache.
@@ -2179,11 +2543,125 @@ class CloudInboxCard extends StatelessWidget {
   final Future<void> Function(CloudFile) onSave, onDelete, onShare,
     onPreview, onTools;
 
+  Widget _cloudMediaCard(
+    BuildContext context,
+    CloudFile file, {
+    required String origin,
+    required bool sent,
+    required bool device,
+    required bool showHeaderInside,
+  }) {
+    final isVid = _isVideoFile(file.name);
+    final selected = isFileSelected?.call(file) ?? false;
+    final statusIcon = Icon(
+      device && file.receivedAt == null
+          ? Icons.done_rounded
+          : Icons.done_all_rounded,
+      size: 14,
+      color: Colors.white,
+    );
+    final media = _isCloudImage(file.name)
+        ? CloudImageThumbnail(
+            key: ValueKey('qr-thumb-${file.id}'),
+            file: file,
+            scrolling: scrolling,
+            onOpen: () => fileSelectionActive && onFileSelect != null
+                ? onFileSelect!(file)
+                : onPreview(file),
+          )
+        : Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: sent
+                    ? const [Color(0xFF285870), Color(0xFF143140)]
+                    : const [Color(0xFF1A4F38), Color(0xFF0D2B1F)],
+              ),
+            ),
+            child: Center(
+              child: Icon(
+                isVid ? Icons.videocam_rounded : Icons.image_outlined,
+                color: Colors.white54,
+                size: 46,
+              ),
+            ),
+          );
+
+    return GestureDetector(
+      onLongPress: onFileSelect == null ? null : () => onFileSelect!(file),
+      onTap: fileSelectionActive && onFileSelect != null
+          ? () => onFileSelect!(file)
+          : () => onPreview(file),
+      child: DynamicMediaCardFrame(
+        imagePath: null,
+        isVideo: isVid,
+        fileName: file.name,
+        fileSizeText: _formatBytes(file.size),
+        mediaWidget: media,
+        headerIcon: sent ? Icons.send_rounded : Icons.download_rounded,
+        headerOrigin: showHeaderInside ? origin : null,
+        headerTime: showHeaderInside ? file.created : null,
+        headerStatus: showHeaderInside ? statusIcon : null,
+        newBadge: !sent ? NewDownloadBadge(id: 'cloud_${file.id}') : null,
+        selected: selected,
+        selectionActive: fileSelectionActive,
+        compact: !showHeaderInside,
+        actions: [
+          if (!sent)
+            _OverlayActionSpec(
+              tooltip: device
+                  ? 'Download received cloud file'
+                  : 'Download received QR file',
+              icon: Icons.download_rounded,
+              onTap: () => onSave(file),
+            ),
+          _OverlayActionSpec(
+            tooltip: device ? 'Delete cloud file' : 'Delete QR file',
+            icon: Icons.delete_outline_rounded,
+            onTap: () => onDelete(file),
+          ),
+          _OverlayActionSpec(
+            tooltip: device
+                ? 'Share cloud file externally'
+                : 'Share QR file externally',
+            icon: Icons.ios_share_rounded,
+            onTap: () => onShare(file),
+          ),
+          _OverlayActionSpec(
+            tooltip: 'Open in Tools',
+            icon: Icons.auto_fix_high_rounded,
+            onTap: () => onTools(file),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final grouped = items.length > 1;
     final device = items.first.deviceTransfer;
     final sent = device && items.first.senderId == appLan.deviceId;
+    final origin = device
+        ? (sent
+            ? 'Sent · Online / Cloud'
+            : 'From ${items.first.senderName} · Online / Cloud')
+        : 'From Guest browser · Guest QR · Online';
+    if (!grouped &&
+        (_isCloudImage(items.first.name) || _isVideoFile(items.first.name))) {
+      return _BorderlessMediaBubble(
+        incoming: !sent,
+        child: _cloudMediaCard(
+          context,
+          items.first,
+          origin: origin,
+          sent: sent,
+          device: device,
+          showHeaderInside: true,
+        ),
+      );
+    }
     Widget action(String name, IconData icon, VoidCallback onPressed) =>
       IconButton(
         tooltip: name, onPressed: onPressed, iconSize: 22,
@@ -2215,36 +2693,22 @@ class CloudInboxCard extends StatelessWidget {
           style:TextStyle(color:sent?FileTheme.muted(context):
             const Color(0xFFE1F3E9),fontSize:10)),
         for(final file in items)
+          if (_isCloudImage(file.name) || _isVideoFile(file.name))
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: _cloudMediaCard(
+                context,
+                file,
+                origin: origin,
+                sent: sent,
+                device: device,
+                showHeaderInside: false,
+              ),
+            )
+          else
           Padding(padding:const EdgeInsets.only(top:8),
             child:LayoutBuilder(builder:(context,constraints){
-              final compact=constraints.maxWidth<460;
-              final side=compact?(constraints.maxWidth<290?70.0:84.0):88.0;
               final selected=isFileSelected?.call(file)??false;
-              final preview=GestureDetector(
-                onLongPress:onFileSelect==null?null:()=>onFileSelect!(file),
-                child:Stack(children:[
-                  SizedBox(width:side,height:side,
-                    child:CloudImageThumbnail(
-                      key:ValueKey('qr-thumb-'+file.id),
-                      file:file,scrolling:scrolling,
-                      onOpen:()=>fileSelectionActive&&onFileSelect!=null
-                        ?onFileSelect!(file):onPreview(file))),
-                  if(fileSelectionActive)Positioned(right:2,top:2,
-                    child:Icon(selected?Icons.check_circle_rounded:
-                      Icons.radio_button_unchecked_rounded,
-                      color:selected?FileTheme.turquoise:FileTheme.violet)),
-                ]));
-              final details=Column(crossAxisAlignment:CrossAxisAlignment.start,
-                children:[
-                  InkWell(onTap:()=>onPreview(file),
-                    child:Text(file.name,maxLines:2,
-                      overflow:TextOverflow.ellipsis,
-                      style:TextStyle(color:FileTheme.foreground(context),
-                        fontWeight:FontWeight.w700,fontSize:13))),
-                  const SizedBox(height:3),
-                  Text(_formatBytes(file.size),
-                    style:TextStyle(color:FileTheme.muted(context),fontSize:11)),
-                ]);
               final actions=TransferCardActions(actions:[
                 if(!sent)Stack(clipBehavior:Clip.none,children:[
                   action(device?'Download received cloud file':'Download received QR file',
@@ -2259,27 +2723,19 @@ class CloudInboxCard extends StatelessWidget {
                 action('Open in Tools',Icons.auto_fix_high_rounded,
                   ()=>onTools(file)),
               ]);
-              if(compact && constraints.maxWidth-side-10 < (sent?85:110)){
-                return Column(crossAxisAlignment:CrossAxisAlignment.start,
-                  children:[
-                    Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                      preview,const SizedBox(width:10),Expanded(child:details)]),
-                    const SizedBox(height:8),actions,
-                  ]);
-              }
-               if(compact)return Row(
-                 crossAxisAlignment:CrossAxisAlignment.start,children:[
-                   preview,const SizedBox(width:10),
-                   Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,
-                     children:[details,const SizedBox(height:8),actions])),
-                 ]);
-              return Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                preview,const SizedBox(width:10),
-                Expanded(child:Column(
-                  crossAxisAlignment:CrossAxisAlignment.start,children:[
-                     details,const SizedBox(height:7),actions,
-                  ])),
-              ]);
+              return _WhatsAppDocumentAttachment(
+                previewKey:ValueKey('qr-thumb-'+file.id),
+                fileName:file.name,
+                fileSizeText:_formatBytes(file.size),
+                incoming:!sent,
+                onTap:fileSelectionActive&&onFileSelect!=null
+                  ?()=>onFileSelect!(file):()=>onPreview(file),
+                onLongPress:onFileSelect==null?null:()=>onFileSelect!(file),
+                selected:selected,
+                selectionActive:fileSelectionActive,
+                maxWidth:constraints.maxWidth,
+                actions:actions,
+              );
             })),
         if (grouped && !sent)
           Align(alignment: Alignment.centerRight,
@@ -2290,6 +2746,643 @@ class CloudInboxCard extends StatelessWidget {
               icon: const Icon(Icons.download_for_offline_outlined, size: 17),
               label: const Text('Download All'))),
       ]),
+    );
+  }
+}
+
+Widget _docTypeBadge(String name) {
+  final lower = name.toLowerCase();
+  Color bg;
+  String? label;
+  IconData icon = Icons.insert_drive_file_rounded;
+  if (lower.endsWith('.pdf')) {
+    bg = const Color(0xFFE53935);
+    label = 'PDF';
+  } else if (lower.endsWith('.zip') ||
+      lower.endsWith('.rar') ||
+      lower.endsWith('.7z')) {
+    bg = const Color(0xFFD97706);
+    label = 'ZIP';
+    icon = Icons.folder_zip_rounded;
+  } else if (lower.endsWith('.doc') || lower.endsWith('.docx')) {
+    bg = const Color(0xFF2563EB);
+    label = 'DOC';
+  } else if (lower.endsWith('.xls') ||
+      lower.endsWith('.xlsx') ||
+      lower.endsWith('.csv')) {
+    bg = const Color(0xFF16A34A);
+    label = 'XLS';
+  } else if (lower.endsWith('.ppt') || lower.endsWith('.pptx')) {
+    bg = const Color(0xFFEA580C);
+    label = 'PPT';
+  } else if (lower.endsWith('.mp3') ||
+      lower.endsWith('.wav') ||
+      lower.endsWith('.m4a')) {
+    bg = const Color(0xFF7C3AED);
+    icon = Icons.audiotrack_rounded;
+  } else {
+    bg = const Color(0xFF0D9488);
+    label = lower.contains('.') ? lower.split('.').last.toUpperCase() : null;
+    if (label != null && label.length > 4) label = label.substring(0, 4);
+  }
+  return Container(
+    width: 38,
+    height: 44,
+    decoration: BoxDecoration(
+      color: bg,
+      borderRadius: BorderRadius.circular(9),
+    ),
+    child: Center(
+      child: label != null
+          ? Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0.4,
+              ),
+            )
+          : Icon(icon, color: Colors.white, size: 22),
+    ),
+  );
+}
+
+class _WhatsAppDocumentAttachment extends StatelessWidget {
+  const _WhatsAppDocumentAttachment({
+    required this.previewKey,
+    required this.fileName,
+    required this.fileSizeText,
+    required this.incoming,
+    required this.onTap,
+    required this.maxWidth,
+    required this.actions,
+    this.onLongPress,
+    this.selected = false,
+    this.selectionActive = false,
+    this.progress,
+    this.stateLabel,
+  });
+
+  final Key previewKey;
+  final String fileName;
+  final String fileSizeText;
+  final bool incoming;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final double maxWidth;
+  final Widget actions;
+  final bool selected;
+  final bool selectionActive;
+  final double? progress;
+  final String? stateLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = FileTheme.dark(context);
+    final ext = fileName.contains('.')
+        ? fileName.split('.').last.toUpperCase()
+        : 'FILE';
+    final subColor = incoming
+        ? Colors.white70
+        : FileTheme.muted(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        GestureDetector(
+          key: previewKey,
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            decoration: BoxDecoration(
+              color: incoming
+                  ? Colors.black.withValues(alpha: 0.16)
+                  : (dark
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : Colors.black.withValues(alpha: 0.05)),
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Row(
+              children: [
+                _docTypeBadge(fileName),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        fileName,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: _dynamicTitleSize(fileName, maxWidth),
+                          fontWeight: FontWeight.w700,
+                          color: incoming
+                              ? Colors.white
+                              : FileTheme.foreground(context),
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '$fileSizeText · $ext',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: subColor,
+                        ),
+                      ),
+                      if (stateLabel != null) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          stateLabel!,
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: incoming ? Colors.white : FileTheme.pink,
+                          ),
+                        ),
+                        if (progress != null)
+                          LinearProgressIndicator(value: progress, minHeight: 2),
+                      ],
+                    ],
+                  ),
+                ),
+                if (selectionActive)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: Icon(
+                      selected
+                          ? Icons.check_circle_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      color: selected ? FileTheme.turquoise : FileTheme.violet,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        actions,
+      ],
+    );
+  }
+}
+
+class _BorderlessMediaBubble extends StatelessWidget {
+  const _BorderlessMediaBubble({
+    required this.incoming,
+    required this.child,
+  });
+
+  final bool incoming;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = FileTheme.dark(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final compact = width < 760;
+        final cardWidth = compact
+            ? width * (incoming ? 0.78 : 0.76)
+            : (incoming ? 450.0 : 420.0);
+        return Align(
+          alignment: incoming ? Alignment.centerLeft : Alignment.centerRight,
+          child: SizedBox(
+            width: cardWidth,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: dark ? 0.42 : 0.20),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: TransferCardInk(incoming: incoming, child: child),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _OverlayActionSpec {
+  const _OverlayActionSpec({
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+  });
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback? onTap;
+}
+
+class DynamicMediaCardFrame extends StatefulWidget {
+  const DynamicMediaCardFrame({
+    super.key,
+    required this.imagePath,
+    required this.isVideo,
+    required this.fileName,
+    required this.fileSizeText,
+    required this.mediaWidget,
+    required this.headerIcon,
+    required this.actions,
+    this.headerOrigin,
+    this.headerTime,
+    this.headerStatus,
+    this.newBadge,
+    this.progress,
+    this.stateLabel,
+    this.selected = false,
+    this.selectionActive = false,
+    this.compact = false,
+  });
+
+  final String? imagePath;
+  final bool isVideo;
+  final String fileName;
+  final String fileSizeText;
+  final Widget mediaWidget;
+  final IconData headerIcon;
+  final String? headerOrigin;
+  final DateTime? headerTime;
+  final Widget? headerStatus;
+  final Widget? newBadge;
+  final double? progress;
+  final String? stateLabel;
+  final bool selected;
+  final bool selectionActive;
+  final bool compact;
+  final List<_OverlayActionSpec> actions;
+
+  @override
+  State<DynamicMediaCardFrame> createState() => _DynamicMediaCardFrameState();
+}
+
+class _DynamicMediaCardFrameState extends State<DynamicMediaCardFrame> {
+  double _aspectRatio = 1.48;
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveAspectRatio();
+  }
+
+  @override
+  void didUpdateWidget(covariant DynamicMediaCardFrame oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imagePath != widget.imagePath) {
+      _detachStream();
+      _aspectRatio = 1.48;
+      _resolveAspectRatio();
+    }
+  }
+
+  void _detachStream() {
+    if (_stream != null && _listener != null) {
+      _stream!.removeListener(_listener!);
+    }
+    _stream = null;
+    _listener = null;
+  }
+
+  void _resolveAspectRatio() {
+    final path = widget.imagePath;
+    if (path == null || widget.isVideo) return;
+    final provider = ResizeImage(FileImage(File(path)), width: 240);
+    final stream = provider.resolve(ImageConfiguration.empty);
+    _listener = ImageStreamListener(
+      (ImageInfo info, bool _) {
+        final w = info.image.width.toDouble();
+        final h = info.image.height.toDouble();
+        if (w > 0 && h > 0 && mounted) {
+          final ratio = (w / h).clamp(0.68, 1.85);
+          if ((ratio - _aspectRatio).abs() > 0.02) {
+            setState(() => _aspectRatio = ratio);
+          }
+        }
+      },
+      onError: (_, __) {},
+    );
+    _stream = stream;
+    stream.addListener(_listener!);
+  }
+
+  @override
+  void dispose() {
+    _detachStream();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.hasBoundedWidth && constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 320.0;
+        final maxH = widget.compact
+            ? 120.0
+            : (width < 360 ? 188.0 : 240.0);
+        final minH = widget.compact ? 95.0 : 125.0;
+        final height = (width / _aspectRatio).clamp(minH, maxH);
+        final smallFrame = width < 280;
+        final titleSize = _dynamicTitleSize(widget.fileName, width);
+        final btnSize = smallFrame ? 29.0 : (width < 360 ? 32.0 : 35.0);
+        final iconSize = smallFrame ? 16.0 : 18.0;
+        final btnGap = smallFrame ? 4.0 : 6.0;
+
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                widget.mediaWidget,
+                if (widget.isVideo)
+                  Center(
+                    child: Container(
+                      width: smallFrame ? 42 : 52,
+                      height: smallFrame ? 42 : 52,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.45),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.play_arrow_rounded,
+                        color: Colors.white,
+                        size: smallFrame ? 28 : 34,
+                      ),
+                    ),
+                  ),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.centerLeft,
+                          end: Alignment.centerRight,
+                          colors: [
+                            Colors.black.withValues(alpha: 0.30),
+                            Colors.transparent,
+                            Colors.transparent,
+                            Colors.black.withValues(alpha: 0.30),
+                          ],
+                          stops: const [0.0, 0.16, 0.84, 1.0],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withValues(alpha: 0.25),
+                            Colors.transparent,
+                          ],
+                          stops: const [0.0, 0.24],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (widget.headerOrigin != null)
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    right: 8,
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: smallFrame ? 8 : 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.40),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              widget.headerIcon,
+                              size: smallFrame ? 12 : 14,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                widget.headerOrigin!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: smallFrame ? 10.0 : 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            if (widget.headerTime != null) ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                widget.headerTime!
+                                    .toLocal()
+                                    .toString()
+                                    .substring(11, 16),
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: smallFrame ? 9.5 : 10.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                            if (widget.headerStatus != null) ...[
+                              const SizedBox(width: 3),
+                              widget.headerStatus!,
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (widget.selectionActive)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Icon(
+                      widget.selected
+                          ? Icons.check_circle_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      color: widget.selected
+                          ? FileTheme.turquoise
+                          : Colors.white,
+                      size: 22,
+                    ),
+                  ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Container(
+                    padding: EdgeInsets.fromLTRB(
+                      smallFrame ? 9 : 12,
+                      26,
+                      smallFrame ? 9 : 12,
+                      smallFrame ? 8 : 10,
+                    ),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: 0.58),
+                          Colors.black.withValues(alpha: 0.86),
+                        ],
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (widget.progress != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: LinearProgressIndicator(
+                                value: widget.progress,
+                                minHeight: 3,
+                                backgroundColor: Colors.white24,
+                                valueColor: const AlwaysStoppedAnimation<Color>(
+                                  Color(0xFF4BE0D8),
+                                ),
+                              ),
+                            ),
+                          ),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    widget.fileName,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: titleSize,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.15,
+                                      shadows: const [
+                                        Shadow(
+                                          color: Colors.black54,
+                                          blurRadius: 4,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 2,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        widget.fileSizeText,
+                                        style: TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: smallFrame ? 9.5 : 10.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      if (widget.stateLabel != null)
+                                        Text(
+                                          widget.stateLabel!,
+                                          style: const TextStyle(
+                                            color: Color(0xFF7BF1E6),
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      if (widget.newBadge != null)
+                                        widget.newBadge!,
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                for (var i = 0; i < widget.actions.length; i++) ...[
+                                  if (i > 0) SizedBox(width: btnGap),
+                                  Tooltip(
+                                    message: widget.actions[i].tooltip,
+                                    child: InkWell(
+                                      onTap: widget.actions[i].onTap,
+                                      borderRadius: BorderRadius.circular(11),
+                                      child: SizedBox(
+                                        width: btnSize,
+                                        height: btnSize,
+                                        child: Icon(
+                                          widget.actions[i].icon,
+                                          size: iconSize,
+                                          color: widget.actions[i].onTap == null
+                                              ? Colors.white38
+                                              : Colors.white,
+                                          shadows: const [
+                                            Shadow(
+                                              color: Colors.black87,
+                                              blurRadius: 6,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -2314,7 +3407,7 @@ class FileShareCardArrival extends StatefulWidget {
 class _FileShareCardArrivalState extends State<FileShareCardArrival>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller=AnimationController(
-    vsync:this,duration:const Duration(milliseconds:290));
+    vsync:this,duration:const Duration(milliseconds:320));
   late final CurvedAnimation _curve=CurvedAnimation(
     parent:_controller,curve:Curves.easeOutCubic);
   @override void initState(){
@@ -2327,7 +3420,7 @@ class _FileShareCardArrivalState extends State<FileShareCardArrival>
         if(MediaQuery.disableAnimationsOf(context)){
           _controller.value=1;
         }else{
-          _controller.forward();
+          _controller.forward(from:0);
         }
       });
     }
@@ -2340,9 +3433,9 @@ class _FileShareCardArrivalState extends State<FileShareCardArrival>
   @override Widget build(BuildContext context) {
     return RepaintBoundary(child:FadeTransition(opacity:_curve,
       child:SlideTransition(position:Tween<Offset>(
-        begin:Offset(widget.incoming?-.045:.045,.07),end:Offset.zero,
+        begin:Offset(widget.incoming?-.07:.07,.08),end:Offset.zero,
       ).animate(_curve),
-        child:ScaleTransition(scale:Tween<double>(begin:.985,end:1)
+        child:ScaleTransition(scale:Tween<double>(begin:.96,end:1)
           .animate(_curve),child:widget.child))));
   }
 }
@@ -2363,17 +3456,22 @@ class DashboardPage extends StatefulWidget {
 
 class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserver {
   final _scaffold = GlobalKey<ScaffoldState>();
+  final _cartKey = GlobalKey();
+  final _sendButtonKey = GlobalKey();
   final List<PendingBatch> _staged = [];
   final TextEditingController _messageController=TextEditingController();
   String _filter = 'All';
   bool _choosing = false;
   bool _refreshing = false;
   bool _sending = false;
-  bool _desktopSidebarVisible = true;
+  bool _desktopSidebarVisible = false;
   bool _preparingText=false;
   bool _deviceNamePrompted=false;
   String? _sendingPreview;
   bool _timelineSeeded=false;
+  bool _dragHovering=false;
+  bool _dragExitedHint=false;
+  Timer? _dragExitTimer;
   final Set<String> _knownTimelineKeys=<String>{};
   final Set<String> _pendingArrivalKeys=<String>{};
 
@@ -2726,11 +3824,11 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
         isFileSelected:(f)=>_selectedFiles.contains(_cloudFileKey(f)),
         fileSelectionActive:active,onFileSelect:_selectCloudFile);
     final key=_keyOf(g);
-    final arriving=_pendingArrivalKeys.remove(key);
+    _pendingArrivalKeys.remove(key);
     final incoming=g.lan?.first.incoming ??
       (g.cloud!=null && g.cloud!.first.senderId!=appLan.deviceId);
     return FileShareCardArrival(
-      key:ValueKey('arrival:$key'),animate:arriving,incoming:incoming,
+      key:ValueKey('arrival:$key'),animate:true,incoming:incoming,
       child:Padding(
         padding:const EdgeInsets.symmetric(vertical:3),
         child:GestureDetector(
@@ -2759,12 +3857,44 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                 border:Border.all(color:FileTheme.violet,width:1.5)),
               child:Icon(selected?Icons.check_rounded:Icons.circle_outlined,
                 size:18,color:selected?Colors.white:FileTheme.violet))),
+          if(!active && !lanText && (Platform.isWindows || Platform.isMacOS) && g.lan != null)
+            Positioned.fill(
+              child:Builder(builder:(context){
+                final items=g.lan!
+                    .where((f)=>f.path.isNotEmpty && File(f.path).existsSync())
+                    .map((f)=>(path:f.path,name:f.name))
+                    .toList();
+                if(items.isEmpty)return const SizedBox.shrink();
+                Offset? downPos;
+                var dragged=false;
+                return Listener(
+                  behavior:HitTestBehavior.translucent,
+                  onPointerDown:(e){
+                    if(e.buttons==1){
+                      downPos=e.position;
+                      dragged=false;
+                    }
+                  },
+                  onPointerMove:(e){
+                    if(!dragged && downPos!=null && e.buttons==1 &&
+                       (e.position-downPos!).distance > 18 &&
+                       (e.delta.dx.abs() > e.delta.dy.abs())){
+                      dragged=true;
+                      downPos=null;
+                      unawaited(_startNativeDragOut(items));
+                    }
+                  },
+                  onPointerUp:(_){downPos=null;dragged=false;},
+                  onPointerCancel:(_){downPos=null;dragged=false;},
+                );
+              }),
+            ),
         ]),
       ),
       ),
     );
   }
-  final _sidebarVisibleNotifier = ValueNotifier<bool>(true);
+  final _sidebarVisibleNotifier = ValueNotifier<bool>(false);
   final _desktopNavigator = GlobalKey<NavigatorState>();
 
   void _toggleSidebar(){
@@ -2772,6 +3902,39 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     _sidebarVisibleNotifier.value=_desktopSidebarVisible;
   }
   static const _native = MethodChannel('file_share.native');
+  static const _dragOutChannel = MethodChannel('file_share.drag_out');
+
+  Future<void> _startNativeDragOut(List<({String path, String name})> items) async {
+    if (!Platform.isWindows && !Platform.isMacOS) return;
+    final dragPaths = <String>[];
+    Directory? stageDir;
+    for (final item in items) {
+      if (item.path.isEmpty) continue;
+      final f = File(item.path);
+      if (!await f.exists()) continue;
+      final diskName = f.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      final cleanName = LanEngine.safeFileName(item.name);
+      if (diskName == cleanName) {
+        dragPaths.add(f.path);
+      } else {
+        stageDir ??= await (() async {
+          final tmp = await getTemporaryDirectory();
+          final d = Directory('${tmp.path}${Platform.pathSeparator}drag_out${Platform.pathSeparator}${LanEngine.newId()}');
+          await d.create(recursive: true);
+          return d;
+        })();
+        final staged = File('${stageDir.path}${Platform.pathSeparator}$cleanName');
+        await f.copy(staged.path);
+        dragPaths.add(staged.path);
+      }
+    }
+    if (dragPaths.isEmpty) return;
+    try {
+      await _dragOutChannel.invokeMethod<bool>('startFileDrag', {'paths': dragPaths});
+    } catch (e) {
+      debugPrint('Native drag-out unavailable: $e');
+    }
+  }
   Timer? _midnight;
   bool _dashboardForeground=true;
   bool _previousSignedIn=false;
@@ -2827,6 +3990,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_handleGlobalKey);
     _previousSignedIn=PersonalCloud.instance.signedIn;
     _armMidnight();
     appLan.addListener(_changed);
@@ -2943,6 +4107,8 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   @override
   void dispose() {
     _midnight?.cancel();
+    _dragExitTimer?.cancel();
+    HardwareKeyboard.instance.removeHandler(_handleGlobalKey);
     PersonalCloud.instance.stopLiveInbox();
     _dashboardScroll.dispose();
     _dashboardScrolling.dispose();
@@ -2953,6 +4119,23 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     PersonalCloud.instance.removeListener(_changed);
     ImageEditingCart.instance.removeListener(_importEditedCart);
     super.dispose();
+  }
+
+  bool _handleGlobalKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (event.logicalKey != LogicalKeyboardKey.enter &&
+        event.logicalKey != LogicalKeyboardKey.numpadEnter) {
+      return false;
+    }
+    if (!mounted) return false;
+    if (ModalRoute.of(context)?.isCurrent != true) return false;
+    if (HardwareKeyboard.instance.isShiftPressed) return false;
+    if ((_staged.isNotEmpty || _messageController.text.trim().isNotEmpty) &&
+        !_sending && !_preparingText) {
+      unawaited(_sendTypedText());
+      return true;
+    }
+    return false;
   }
 
   void _snack(String message) {
@@ -3078,6 +4261,77 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     child: _navContents(pinned: false),
   );
 
+  Widget _desktopRail() {
+    Widget railBtn(String label, IconData icon) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Tooltip(
+            message: label,
+            child: IconButton(
+              onPressed: () => _navigate(label),
+              icon: Icon(icon, color: FileTheme.violet, size: 22),
+            ),
+          ),
+        );
+
+    return Material(
+      color: FileTheme.surface(context).withValues(alpha: .94),
+      child: Container(
+        width: 62,
+        decoration: BoxDecoration(
+          border: Border(
+            right: BorderSide(color: FileTheme.violet.withValues(alpha: .13)),
+          ),
+        ),
+        child: SafeArea(
+          child: Column(
+            children: [
+              const SizedBox(height: 10),
+              const AppLogo(),
+              const SizedBox(height: 6),
+              const Divider(height: 10),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  children: [
+                    railBtn('Home', Icons.home_outlined),
+                    railBtn('Files', Icons.folder_outlined),
+                    railBtn('Toolbox', Icons.handyman_outlined),
+                    railBtn('Devices', Icons.devices_rounded),
+                    railBtn('My QR', Icons.qr_code_2_rounded),
+                    railBtn('Settings', Icons.settings_outlined),
+                    railBtn('Profile', Icons.person_outline_rounded),
+                    AnimatedBuilder(
+                      animation: PersonalCloud.instance,
+                      builder: (_, __) => PersonalCloud.instance.isMasterAdmin
+                          ? railBtn('Master Admin', Icons.admin_panel_settings_outlined)
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ),
+              ),
+              AnimatedBuilder(
+                animation: PersonalCloud.instance,
+                builder: (_, __) => Tooltip(
+                  message: PersonalCloud.instance.signedIn ? 'Logout' : 'Login',
+                  child: IconButton(
+                    onPressed: () => _navigate('Login'),
+                    icon: Icon(
+                      PersonalCloud.instance.signedIn
+                          ? Icons.logout_rounded
+                          : Icons.login_rounded,
+                      color: FileTheme.violet,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _desktopSidebar() => Material(
     color: FileTheme.surface(context).withValues(alpha: .93),
     child: Container(
@@ -3186,24 +4440,48 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     if(_choosing)return;
     setState(()=>_choosing=true);
     try {
-      final chosen=await FilePicker.pickFiles(type:FileType.any);
-      if(chosen.isEmpty)return;
       final sources=<File>[],names=<String>[],sizes=<int>[];
-      for(final selected in chosen){
-        final f=await _preparePickedFile(selected);
-        if(f==null)continue;
-        sources.add(f);
-        names.add(selected.name);
-        sizes.add(await f.length());
+      if(Platform.isWindows){
+        final rawPaths=await const MethodChannel('file_share.drag_out')
+            .invokeMethod<List<dynamic>>('pickFiles',{
+          'multiple':true,
+          'pdfOnly':false,
+        });
+        if(rawPaths==null || rawPaths.isEmpty)return;
+        for(final p in rawPaths){
+          if(p is! String || p.trim().isEmpty)continue;
+          final f=File(p);
+          if(!await f.exists())continue;
+          sources.add(f);
+          names.add(f.uri.pathSegments.where((s)=>s.isNotEmpty).last);
+          sizes.add(await f.length());
+        }
+      }else{
+        final chosen=await FilePicker.pickFiles(type:FileType.any);
+        if(chosen.isEmpty)return;
+        for(final selected in chosen){
+          final f=await _preparePickedFile(selected);
+          if(f==null)continue;
+          sources.add(f);
+          names.add(selected.name);
+          sizes.add(await f.length());
+        }
       }
       if(sources.isEmpty){
         _snack('No readable files were selected.');
         return;
       }
-      // IMPORTANT: Picking files MUST NOT call the transfer engine.
+      // IMPORTANT: Picking files MUST NOT call the transfer engine or open any viewer.
       setState((){
         _staged.add(PendingBatch(LanEngine.newId(),sources,names,sizes));
       });
+      if(Platform.isWindows){
+        try{
+          await const MethodChannel('file_share.drag_out')
+              .invokeMethod<bool>('focusWindow');
+        }catch(_){}
+      }
+      _snack('${sources.length} file(s) loaded into Cart. Press Enter or tap Send.');
     }catch(e){_snack('File selection failed: '+e.toString());}
     finally{if(mounted)setState(()=>_choosing=false);}
   }
@@ -3273,6 +4551,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   }
   Future<void> _send() async {
     if(_sending || _staged.isEmpty || !appLan.started)return;
+    _playFlyToSendAnimation();
     setState((){
       _sending=true;
       // Optimistic presentation only; keep the original files in Cart until
@@ -3290,7 +4569,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       if(!mounted)return;
       final cloud=PersonalCloud.instance;
       final route=chooseTransferRoute(
-        nearbyCount:appLan.peers.length,
+        nearbyCount:appLan.activePeers.length,
         cloudSignedIn:cloud.signedIn,
         autoCloudEnabled:AutoCloudTransferPreference.instance.enabled);
       final useLan=route==TransferRoute.lan;
@@ -3322,7 +4601,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
             // Send moves each file straight into the Dashboard as a real
             // uploading card. Uploads continue asynchronously; no double send.
             while(batch.sources.isNotEmpty){
-              if(appLan.peers.isNotEmpty){
+              if(appLan.activePeers.isNotEmpty){
                 throw StateError('LAN device appeared. Remaining Cart files will use LAN when Send is tapped.');
               }
               final source=batch.sources.first,name=batch.labels.first;
@@ -3501,6 +4780,20 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     } catch (e) { _snack('QR Share failed: ' + e.toString()); }
   }
 
+  void _playFlyToSendAnimation() {
+    if (!mounted) return;
+    final label = _staged.isNotEmpty && _staged.first.labels.isNotEmpty
+        ? _staged.first.labels.first
+        : 'Sending...';
+    final count = _staged.fold<int>(0, (v, e) => v + e.sources.length);
+    playFlyToSendAnimation(
+      context: context,
+      cartKey: _cartKey,
+      sendButtonKey: _sendButtonKey,
+      label: count > 1 ? '$label (+${count - 1})' : label,
+    );
+  }
+
   Widget _drafts(BuildContext context) {
     if(_staged.isEmpty)return const SizedBox.shrink();
     bool isImage(String name){
@@ -3508,7 +4801,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       return n.endsWith('.jpg')||n.endsWith('.jpeg')||
         n.endsWith('.png')||n.endsWith('.webp');
     }
-    return DesignPanel(child:Column(
+    return KeyedSubtree(key:_cartKey,child:DesignPanel(child:Column(
       crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text('Ready to send · '+_staged.fold<int>(0,(v,e)=>v+e.sources.length).toString()+' files',
           style:TextStyle(fontWeight:FontWeight.w800,color:FileTheme.foreground(context))),
@@ -3524,7 +4817,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                     child:Image.file(batch.sources[i],fit:BoxFit.cover,
                       cacheWidth:120,
                       errorBuilder:(_,__,___)=>const Icon(Icons.image_outlined)))
-                :const Icon(Icons.insert_drive_file_outlined,color:FileTheme.pink)),
+                :Center(child:_docTypeBadge(batch.labels[i]))),
               title:Text(batch.labels[i],maxLines:1,overflow:TextOverflow.ellipsis),
               onTap:()async{
                 final name=batch.labels[i];
@@ -3546,21 +4839,40 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
               },
               subtitle:Text(_formatBytes(batch.sizes[i])+' · Not sent',
                 style:TextStyle(color:FileTheme.muted(context),fontSize:11)),
-              trailing:IconButton(
-                tooltip:'Remove selected file',icon:const Icon(Icons.close_rounded),
-                onPressed:(){
-                  final removed=batch.sources[i];
-                  setState((){
-                    batch.sources.removeAt(i);
-                    batch.labels.removeAt(i);
-                    batch.sizes.removeAt(i);
-                    if(batch.sources.isEmpty)_staged.remove(batch);
-                  });
-                  unawaited(_cleanupEditedCartSnapshots([removed]));
-                }),
+              trailing:Row(
+                mainAxisSize:MainAxisSize.min,
+                children:[
+                  if(Platform.isWindows || Platform.isMacOS)
+                    Tooltip(
+                      message:'Drag to Desktop or Folder',
+                      child:GestureDetector(
+                        behavior:HitTestBehavior.opaque,
+                        onPanStart:(_)=>_startNativeDragOut([
+                          (path:batch.sources[i].path,name:batch.labels[i]),
+                        ]),
+                        child:const Padding(
+                          padding:EdgeInsets.all(6),
+                          child:Icon(Icons.drag_indicator_rounded,size:20),
+                        ),
+                      ),
+                    ),
+                  IconButton(
+                    tooltip:'Remove selected file',icon:const Icon(Icons.close_rounded),
+                    onPressed:(){
+                      final removed=batch.sources[i];
+                      setState((){
+                        batch.sources.removeAt(i);
+                        batch.labels.removeAt(i);
+                        batch.sizes.removeAt(i);
+                        if(batch.sources.isEmpty)_staged.remove(batch);
+                      });
+                      unawaited(_cleanupEditedCartSnapshots([removed]));
+                    }),
+                ],
+              ),
             ),
       ],
-    ));
+    )));
   }
 
   /// This switch affects only the outgoing remote-device fallback.
@@ -3650,8 +4962,8 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                         style: TextStyle(fontSize: wide ? 21 : 15,
                         fontWeight: FontWeight.w800,
                         color: FileTheme.foreground(context))),
-                      Text(_selectionActive?'Tap images to select or deselect':appLan.peers.length.toString() + ' nearby LAN device' +
-                        (appLan.peers.length==1?'':'s'),
+                      Text(_selectionActive?'Tap images to select or deselect':appLan.activePeers.length.toString() + ' nearby LAN device' +
+                        (appLan.activePeers.length==1?'':'s'),
                         maxLines: 1, overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 10,
                           color: FileTheme.muted(context))),
@@ -3847,22 +5159,39 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                         borderRadius:BorderRadius.circular(15),
                         boxShadow:[BoxShadow(color:Colors.black.withValues(alpha:.13),
                           offset:const Offset(0,3),blurRadius:5)]),
-                      child:TextField(
-                        controller:_messageController,
-                        minLines:1,maxLines:5,
-                        textCapitalization:TextCapitalization.sentences,
-                        keyboardType:TextInputType.multiline,
-                        textInputAction:TextInputAction.newline,
-                        style:TextStyle(fontSize:13,color:FileTheme.foreground(context)),
-                        decoration:InputDecoration(
-                          hintText:'Type or paste a message…',
-                          hintStyle:TextStyle(fontSize:small?11:12,
-                            color:FileTheme.muted(context)),
-                          border:InputBorder.none,
-                          filled:false,
-                          contentPadding:const EdgeInsets.symmetric(
-                            horizontal:12,vertical:16)),
-                        onChanged:null))),
+                      child:Focus(
+                        onKeyEvent:(node,event){
+                          if(event is KeyDownEvent &&
+                             (event.logicalKey==LogicalKeyboardKey.enter ||
+                              event.logicalKey==LogicalKeyboardKey.numpadEnter)){
+                            if(HardwareKeyboard.instance.isShiftPressed){
+                              return KeyEventResult.ignored;
+                            }
+                            if((_messageController.text.trim().isNotEmpty || _staged.isNotEmpty) &&
+                               !_sending && !_preparingText){
+                              unawaited(_sendTypedText());
+                              return KeyEventResult.handled;
+                            }
+                          }
+                          return KeyEventResult.ignored;
+                        },
+                        child:TextField(
+                          controller:_messageController,
+                          minLines:1,maxLines:5,
+                          textCapitalization:TextCapitalization.sentences,
+                          keyboardType:TextInputType.multiline,
+                          textInputAction:TextInputAction.newline,
+                          style:TextStyle(fontSize:13,color:FileTheme.foreground(context)),
+                          decoration:InputDecoration(
+                            hintText:'Type or paste a message…',
+                            hintStyle:TextStyle(fontSize:small?11:12,
+                              color:FileTheme.muted(context)),
+                            border:InputBorder.none,
+                            filled:false,
+                            contentPadding:const EdgeInsets.symmetric(
+                              horizontal:12,vertical:16)),
+                          onChanged:null),
+                      ))),
                     const SizedBox(width:7),
                     // Rebuild only the Send control for each keystroke, not
                     // the whole chat feed (important for long pasted text).
@@ -3870,6 +5199,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                       builder:(context,_)=>Tooltip(
                       message:'Send message or selected files',
                       child:InkWell(
+                        key:_sendButtonKey,
                         onTap:(_messageController.text.trim().isEmpty&&_staged.isEmpty)
                             ||_sending||_preparingText?null:()=>unawaited(_sendTypedText()),
                         borderRadius:BorderRadius.circular(15),
@@ -3897,50 +5227,272 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     final sources = <File>[];
     final names = <String>[];
     final sizes = <int>[];
-    for (final p in paths) {
-      final f = File(p);
-      if (await f.exists()) {
+    final seenPaths = <String>{};
+    var hadError = false;
+
+    Future<void> addFile(File f, {String? displayName}) async {
+      try {
+        final full = f.path;
+        if (!seenPaths.add(full)) return;
+        if (!await f.exists()) return;
+        final len = await f.length();
         sources.add(f);
-        names.add(LanEngine.safeFileName(f.uri.pathSegments.last));
-        sizes.add(await f.length());
+        names.add(LanEngine.safeFileName(displayName ?? f.uri.pathSegments.last));
+        sizes.add(len);
+      } catch (_) {}
+    }
+
+    Future<void> addFolderAsSingleUnit(Directory dir) async {
+      final full = dir.path;
+      if (!seenPaths.add(full)) return;
+      final segments = dir.uri.pathSegments.where((s) => s.isNotEmpty).toList();
+      final folderName = segments.isNotEmpty ? segments.last : 'Folder';
+      final archiveName = '${LanEngine.safeFileName(folderName)}.zip';
+      _snack('Packing folder "$folderName"...');
+      try {
+        final root = await getTemporaryDirectory();
+        final outDir = Directory('${root.path}${Platform.pathSeparator}lan_folders${Platform.pathSeparator}${LanEngine.newId()}');
+        await outDir.create(recursive: true);
+        final targetPath = '${outDir.path}${Platform.pathSeparator}$archiveName';
+        await runPackFolderToZip(full, targetPath, folderName);
+        final packed = File(targetPath);
+        if (await packed.exists() && await packed.length() > 0) {
+          sources.add(packed);
+          names.add(archiveName);
+          sizes.add(await packed.length());
+        } else {
+          hadError = true;
+          if (mounted) _snack('Could not create folder package "$archiveName".');
+        }
+      } catch (e) {
+        hadError = true;
+        if (mounted) _snack('Could not pack folder "$folderName": $e');
       }
     }
-    if (sources.isEmpty || !mounted) return;
+
+    for (final rawPath in paths) {
+      final p = rawPath.replaceAll('\x00', '').trim();
+      if (p.isEmpty) continue;
+      final f = File(p);
+      if (await f.exists()) {
+        await addFile(f);
+        continue;
+      }
+      final dir = Directory(p);
+      if (await dir.exists()) {
+        await addFolderAsSingleUnit(dir);
+      }
+    }
+    if (sources.isEmpty || !mounted) {
+      if (mounted && !hadError) {
+        _snack('Could not read dropped path.');
+      }
+      return;
+    }
     setState(() {
       _staged.add(PendingBatch(LanEngine.newId(), sources, names, sizes));
     });
-    _snack('${sources.length} file(s) added to Cart via Drag & Drop. Tap Send to transfer.');
+    if (Platform.isWindows) {
+      try {
+        await const MethodChannel('file_share.drag_out')
+            .invokeMethod<bool>('focusWindow');
+      } catch (_) {}
+    }
+    _snack('${sources.length} item(s) added to Cart via Drag & Drop. Press Enter or tap Send.');
   }
 
   @override
   Widget build(BuildContext context) {
     final desktop = (Platform.isWindows || Platform.isMacOS) && MediaQuery.sizeOf(context).width >= 820;
-    return RootBackGuard(child: Scaffold(
+    final cs = Theme.of(context).colorScheme;
+    return RootBackGuard(child: Focus(
+      onKeyEvent:(node,event){
+        if(event is KeyDownEvent &&
+           (event.logicalKey==LogicalKeyboardKey.enter ||
+            event.logicalKey==LogicalKeyboardKey.numpadEnter) &&
+           !HardwareKeyboard.instance.isShiftPressed &&
+           _staged.isNotEmpty && !_sending && !_preparingText){
+          unawaited(_sendTypedText());
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Scaffold(
       key: _scaffold,
       drawer: _drawer(),
       body: DropTarget(
+        onDragEntered: (_) {
+          _dragExitTimer?.cancel();
+          if (mounted) {
+            setState(() {
+              _dragHovering = true;
+              _dragExitedHint = false;
+            });
+          }
+        },
+        onDragExited: (_) {
+          _dragExitTimer?.cancel();
+          if (mounted) {
+            setState(() {
+              _dragHovering = false;
+              _dragExitedHint = true;
+            });
+            _dragExitTimer = Timer(const Duration(milliseconds: 900), () {
+              if (mounted) setState(() => _dragExitedHint = false);
+            });
+          }
+        },
         onDragDone: (detail) async {
-          final dropped = detail.files.map((x) => x.path).where((p) => p.isNotEmpty).toList();
+          _dragExitTimer?.cancel();
+          if (mounted) {
+            setState(() {
+              _dragHovering = false;
+              _dragExitedHint = false;
+            });
+          }
+          final dropped = <String>[];
+          void collectDropItem(dynamic item) {
+            try {
+              final p = (item.path as String?) ?? '';
+              if (p.isNotEmpty) dropped.add(p);
+              final children = (item is DropItemDirectory) ? item.children : null;
+              if (children != null) {
+                for (final child in children) {
+                  collectDropItem(child);
+                }
+              }
+            } catch (_) {}
+          }
+          for (final item in detail.files) {
+            collectDropItem(item);
+          }
           if (dropped.isNotEmpty) {
             await _importDroppedPaths(dropped);
           }
         },
-        child: Container(
-          decoration: BoxDecoration(gradient: FileTheme.dashboardBackground(context)),
-          child: SafeArea(child: Row(children: [
-            if (desktop && _desktopSidebarVisible) _desktopSidebar(),
-            Expanded(child: desktop
-              ? Navigator(
-                  key: _desktopNavigator,
-                  onGenerateRoute: (_) => MaterialPageRoute<void>(
-                    builder: (pageContext) => ListenableBuilder(
-                      listenable: _sidebarVisibleNotifier,
-                      builder: (context, _) => _dashboardColumn(context))),
-                )
-              : _dashboardColumn(context)),
-          ])),
+        child: Stack(
+          children: [
+            Container(
+              decoration: BoxDecoration(gradient: FileTheme.dashboardBackground(context)),
+              child: SafeArea(child: Row(children: [
+                if (desktop)
+                  (_desktopSidebarVisible ? _desktopSidebar() : _desktopRail()),
+                Expanded(child: desktop
+                  ? Navigator(
+                      key: _desktopNavigator,
+                      onGenerateRoute: (_) => MaterialPageRoute<void>(
+                        builder: (pageContext) => ListenableBuilder(
+                          listenable: _sidebarVisibleNotifier,
+                          builder: (context, _) => _dashboardColumn(context))),
+                    )
+                  : _dashboardColumn(context)),
+              ])),
+            ),
+            if (_dragHovering)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: AnimatedOpacity(
+                    opacity: _dragHovering ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 180),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: cs.primary.withValues(alpha: 0.06),
+                        border: Border.all(
+                          color: cs.primary.withValues(alpha: 0.45),
+                          width: 2,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: AnimatedScale(
+                        scale: _dragHovering ? 1.0 : 0.94,
+                        duration: const Duration(milliseconds: 180),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: cs.surface.withValues(alpha: 0.88),
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: cs.primary.withValues(alpha: 0.45),
+                              width: 1.5,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: cs.primary.withValues(alpha: 0.12),
+                                blurRadius: 16,
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.file_download_done_rounded, size: 28, color: cs.primary),
+                              const SizedBox(width: 12),
+                              Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Drop files or folders to add to Cart',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                      color: cs.onSurface,
+                                    ),
+                                  ),
+                                  Text(
+                                    'All formats • Unlimited offline LAN size',
+                                    style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (_dragExitedHint && !_dragHovering)
+              Positioned(
+                top: 20,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  child: Center(
+                    child: AnimatedOpacity(
+                      opacity: _dragExitedHint ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 200),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: cs.inverseSurface,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.open_in_new_rounded, size: 16, color: cs.onInverseSurface),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Drag left File Share window',
+                              style: TextStyle(
+                                color: cs.onInverseSurface,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
+    ),
     ));
   }
 }
@@ -5013,13 +6565,16 @@ class NearbyDevicesPage extends StatelessWidget {
           Expanded(child:AnimatedBuilder(animation:appLan,builder:(context,_) {
             final peers=appLan.peers.values.toList()
               ..sort((a,b)=>a.name.compareTo(b.name));
+            final activeCount=appLan.activePeers.length;
             return ListView(padding:const EdgeInsets.all(15),children:[
               DesignPanel(child:Row(children:[
                 const Icon(Icons.wifi_rounded,color:FileTheme.violet,size:32),
                 const SizedBox(width:12),
                 Expanded(child:Text(
                   peers.isEmpty?'No LAN devices connected'
-                    :peers.length.toString()+' LAN devices nearby',
+                    :activeCount==peers.length
+                      ? '${peers.length} LAN device${peers.length==1?'':'s'} nearby'
+                      : '$activeCount active / ${peers.length} nearby',
                   style:TextStyle(fontWeight:FontWeight.w800,
                     color:FileTheme.foreground(context)))),
               ])),
@@ -5038,20 +6593,47 @@ class NearbyDevicesPage extends StatelessWidget {
                     style:TextStyle(color:FileTheme.muted(context)))),
               for(final peer in peers)
                 Padding(padding:const EdgeInsets.only(bottom:10),
-                  child:DesignPanel(child:Row(children:[
-                    const Icon(Icons.devices_rounded,color:FileTheme.pink,size:30),
-                    const SizedBox(width:12),
-                    Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,
-                      children:[
-                        Text(peer.name,style:TextStyle(
-                          fontWeight:FontWeight.w800,
-                          color:FileTheme.foreground(context))),
-                        const SizedBox(height:4),
-                        Text(peer.address+' · Local Wi-Fi',
-                          style:TextStyle(color:FileTheme.muted(context),fontSize:11)),
-                      ])),
-                    const DesignTag('Nearby'),
-                  ]))),
+                  child:Builder(builder:(context){
+                    final disabled=appLan.isPeerDisabled(peer.id);
+                    final until=appLan.peerDisabledUntil(peer.id);
+                    String? remainingText;
+                    if(disabled&&until!=null){
+                      final diff=until.difference(DateTime.now());
+                      final hrs=diff.inHours;
+                      final mins=diff.inMinutes.remainder(60);
+                      remainingText='Disabled • auto-enables in ${hrs}h ${mins}m';
+                    }
+                    return DesignPanel(child:Row(children:[
+                      Icon(disabled?Icons.block_rounded:Icons.devices_rounded,
+                        color:disabled?Colors.deepOrange:FileTheme.pink,size:30),
+                      const SizedBox(width:12),
+                      Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,
+                        children:[
+                          Text(peer.name,style:TextStyle(
+                            fontWeight:FontWeight.w800,
+                            color:FileTheme.foreground(context))),
+                          const SizedBox(height:4),
+                          Text(peer.address+' · Local Wi-Fi',
+                            style:TextStyle(color:FileTheme.muted(context),fontSize:11)),
+                          if(remainingText!=null)...[
+                            const SizedBox(height:2),
+                            Text(remainingText,style:const TextStyle(
+                              color:Colors.deepOrange,fontSize:11,fontWeight:FontWeight.w600)),
+                          ],
+                        ])),
+                      const SizedBox(width:8),
+                      if(disabled)
+                        FilledButton.tonal(
+                          onPressed:()=>appLan.enablePeer(peer.id),
+                          child:const Text('Enable'),
+                        )
+                      else
+                        OutlinedButton(
+                          onPressed:()=>appLan.disablePeer(peer.id),
+                          child:const Text('Disable'),
+                        ),
+                    ]));
+                  })),
             ]);
           })),
         ]),
@@ -5192,4 +6774,65 @@ class FileCategoriesPage extends StatelessWidget {
       ),
     ),
   );
+}
+
+Future<void> runPackFolderToZip(
+  String sourceDirPath,
+  String targetZipPath,
+  String folderName,
+) {
+  return Isolate.run(
+    () => _packFolderToZipIsolate(sourceDirPath, targetZipPath, folderName),
+  );
+}
+
+Future<void> _packFolderToZipIsolate(
+  String sourceDirPath,
+  String targetZipPath,
+  String folderName,
+) async {
+  final filesToAdd = <({String path, String rel})>[];
+  final dirsToAdd = <String>[folderName];
+  Future<void> walk(Directory current, String relPrefix) async {
+    List<FileSystemEntity> entries;
+    try {
+      entries = await current.list(recursive: false, followLinks: false).toList();
+    } catch (_) {
+      return;
+    }
+    for (final entity in entries) {
+      if (entity is File) {
+        final base = entity.uri.pathSegments.where((s) => s.isNotEmpty).last;
+        filesToAdd.add((path: entity.path, rel: '$relPrefix/$base'));
+      } else if (entity is Directory) {
+        final subSegs = entity.uri.pathSegments.where((s) => s.isNotEmpty).toList();
+        final subName = subSegs.isNotEmpty ? subSegs.last : 'sub';
+        final subRel = '$relPrefix/$subName';
+        dirsToAdd.add(subRel);
+        await walk(entity, subRel);
+      }
+    }
+  }
+  await walk(Directory(sourceDirPath), folderName);
+  if (filesToAdd.isEmpty) {
+    final arch = Archive();
+    for (final d in dirsToAdd) {
+      final af = ArchiveFile('$d/', 0, Uint8List(0))..isFile = false;
+      arch.addFile(af);
+    }
+    final bytes = ZipEncoder().encodeBytes(arch);
+    await File(targetZipPath).writeAsBytes(bytes, flush: true);
+  } else {
+    final encoder = ZipFileEncoder();
+    encoder.create(targetZipPath, level: 0);
+    try {
+      for (final item in filesToAdd) {
+        try {
+          await encoder.addFile(File(item.path), item.rel, 0);
+        } catch (_) {}
+      }
+    } finally {
+      await encoder.close();
+    }
+  }
 }

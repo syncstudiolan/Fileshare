@@ -4,6 +4,8 @@ use jni::{JNIEnv, objects::{JByteArray, JClass, JObjectArray, JString}, sys::jst
 use pdfcraft_sign::{Certificate, Modification, Status, TrustStore};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
 use std::sync::{Arc, Once};
 
 static INIT: Once = Once::new();
@@ -36,6 +38,11 @@ fn inspect(bytes: Vec<u8>, password: String, roots: Vec<Vec<u8>>) -> Result<Valu
         };
         json!({
             "field": s.field, "signed_len": s.signed_len,
+            "signer": s.signer, "date": s.date,
+            "page": s.page, "rect": s.rect, "visible": s.visible,
+            "reason": s.reason, "location": s.location,
+            "algorithm": s.algorithm, "timestamp": s.timestamp,
+            "revision": s.revision,
             "fingerprint": s.certificate.as_ref().map(|c| digest(&c.raw)),
             "certificate_hex": s.certificate.as_ref().filter(|c| c.raw.len() <= 128 * 1024).map(|c| c.raw.iter().map(|b| format!("{b:02x}")).collect::<String>()),
             "digest": s.digest.map(|d| d.name()),
@@ -78,4 +85,62 @@ pub extern "system" fn Java_com_sammyi57_pdftools_DscRustBridge_verifyNative(
         Err(_) => json!({"error":"Native verification failed"}),
     };
     env.new_string(value.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Cross-platform C-ABI FFI entrypoint for Windows & macOS Flutter clients.
+#[unsafe(no_mangle)]
+pub extern "C" fn fileshare_dsc_verify_ffi(
+    bytes_ptr: *const u8,
+    bytes_len: usize,
+    password_ptr: *const c_char,
+    roots_ptr: *const *const u8,
+    roots_lens_ptr: *const usize,
+    roots_count: usize,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, String> {
+        if bytes_ptr.is_null() || bytes_len == 0 || bytes_len > MAX {
+            return Err("PDF size limit".into());
+        }
+        let pdf_bytes = unsafe { std::slice::from_raw_parts(bytes_ptr, bytes_len) }.to_vec();
+        let password = if password_ptr.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(password_ptr) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        if roots_count > 256 {
+            return Err("Trust count limit".into());
+        }
+        let mut certificates = Vec::with_capacity(roots_count);
+        if roots_count > 0 && !roots_ptr.is_null() && !roots_lens_ptr.is_null() {
+            let ptrs = unsafe { std::slice::from_raw_parts(roots_ptr, roots_count) };
+            let lens = unsafe { std::slice::from_raw_parts(roots_lens_ptr, roots_count) };
+            for i in 0..roots_count {
+                if ptrs[i].is_null() || lens[i] == 0 || lens[i] > 128 * 1024 {
+                    return Err("Certificate size limit".into());
+                }
+                let cert = unsafe { std::slice::from_raw_parts(ptrs[i], lens[i]) }.to_vec();
+                certificates.push(cert);
+            }
+        }
+        inspect(pdf_bytes, password, certificates)
+    }));
+    let value = match result {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => json!({"error": e}),
+        Err(_) => json!({"error": "Native verification failed"}),
+    };
+    CString::new(value.to_string())
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fileshare_dsc_free_string(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        unsafe {
+            let _ = CString::from_raw(ptr);
+        }
+    }
 }

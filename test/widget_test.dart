@@ -283,10 +283,10 @@ void main() {
     await tester.tap(find.text('Login / Create Account'));
     await tester.pumpAndSettle();
     expect(find.text('File Share Account'), findsOneWidget);
-    await tester.tap(find.text('New here? Create account'));
+    await tester.tap(find.text('New here? Sign Up'));
     await tester.pumpAndSettle();
     expect(find.text('Request account access'), findsOneWidget);
-    expect(find.text('Sign Up (Request Approval)'), findsOneWidget);
+    expect(find.text('Sign Up'), findsOneWidget);
     expect(find.text('Continue Offline (LAN Only)'), findsOneWidget);
     // No credentials, network calls, setup operations or deployments from tests.
   });
@@ -307,14 +307,14 @@ void main() {
       enableBackends: false,
     ));
     await tester.pumpAndSettle();
+    expect(find.byTooltip('Show sidebar'), findsOneWidget);
+    await tester.tap(find.byTooltip('Show sidebar'));
+    await tester.pumpAndSettle();
     expect(find.byTooltip('Hide sidebar'), findsWidgets);
     expect(find.text('Devices'), findsWidgets);
     await tester.tap(find.byTooltip('Hide sidebar').last);
     await tester.pumpAndSettle();
     expect(find.byTooltip('Show sidebar'), findsOneWidget);
-    await tester.tap(find.byTooltip('Show sidebar'));
-    await tester.pumpAndSettle();
-    expect(find.byTooltip('Hide sidebar'), findsWidgets);
   });
 
   testWidgets('First use offers login and no-login offline LAN', (tester) async {
