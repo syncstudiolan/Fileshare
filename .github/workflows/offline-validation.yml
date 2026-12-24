@@ -642,6 +642,21 @@ jobs:
           python tool/fix_windows_taskbar.py
       - run: flutter pub get
         if: matrix.group == 'windows'
+      - name: Build Windows DSC Rust verifier DLL
+        if: matrix.group == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Get-Command rustup -ErrorAction SilentlyContinue) {
+            rustup update stable
+            rustup default stable
+          }
+          Push-Location android/dsc-rust
+          cargo build --release
+          Pop-Location
+          if (-not (Test-Path 'android/dsc-rust/target/release/fileshare_dsc.dll')) {
+            throw 'fileshare_dsc.dll missing after cargo build'
+          }
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings
         if: matrix.group == 'windows'
       - run: flutter test --reporter expanded --timeout 2m
@@ -681,17 +696,6 @@ jobs:
           Copy-Item $dlls.FullName "$root/lib/onnxruntime.dll" -Force
           foreach ($required in @("$root/include/onnxruntime_cxx_api.h","$root/lib/onnxruntime.lib","$root/lib/onnxruntime.dll")) {
             if (-not (Test-Path $required)) { throw "ONNX dependency not ready: $required" }
-          }
-      - name: Build Windows DSC Rust verifier DLL
-        if: matrix.group == 'windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Push-Location android/dsc-rust
-          cargo build --release
-          Pop-Location
-          if (-not (Test-Path 'android/dsc-rust/target/release/fileshare_dsc.dll')) {
-            throw 'fileshare_dsc.dll missing after cargo build'
           }
       - name: Build optimized Windows release bundle
         if: matrix.group == 'windows'
