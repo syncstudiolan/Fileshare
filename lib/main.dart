@@ -2218,14 +2218,20 @@ class LiveTransferCard extends StatelessWidget {
     final isImg = _photo(file.name);
 
     final media = isImg && exists
-        ? Image.file(
-            File(file.path),
-            fit: BoxFit.cover,
-            cacheWidth: 720,
-            filterQuality: FilterQuality.medium,
-            gaplessPlayback: true,
-            errorBuilder: (_, __, ___) => _mediaFallback(isVid),
-          )
+        ? (scrolling == null
+            ? Image.file(
+                File(file.path),
+                fit: BoxFit.cover,
+                cacheWidth: 240,
+                filterQuality: FilterQuality.low,
+                gaplessPlayback: true,
+                errorBuilder: (_, __, ___) => _mediaFallback(isVid),
+              )
+            : DashboardThumbnail(
+                key: ValueKey('lan-thumb-${file.id}'),
+                path: file.path,
+                scrolling: scrolling!,
+              ))
         : _mediaFallback(isVid);
 
     final cardContent = DynamicMediaCardFrame(
@@ -2283,6 +2289,21 @@ class LiveTransferCard extends StatelessWidget {
     );
 
     if (!canUse) return tapTarget;
+    if (Platform.isAndroid || Platform.isIOS) {
+      return LongPressDraggable<File>(
+        delay: const Duration(milliseconds: 180),
+        data: File(file.path),
+        feedback: Material(
+          elevation: 8,
+          borderRadius: BorderRadius.circular(14),
+          child: SizedBox(width: 120, height: 90, child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: media,
+          )),
+        ),
+        child: tapTarget,
+      );
+    }
     return Draggable<File>(
       data: File(file.path),
       feedback: Material(
@@ -2348,6 +2369,25 @@ class LiveTransferCard extends StatelessWidget {
           actions:_buttons(context,file),
         );
         if(!canDragOut)return card;
+        if (Platform.isAndroid || Platform.isIOS) {
+          return LongPressDraggable<File>(
+            delay: const Duration(milliseconds: 180),
+            data: File(file.path),
+            feedback: Material(
+              elevation: 6,
+              borderRadius: BorderRadius.circular(14),
+              child: SizedBox(width: 220, child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  _docTypeBadge(file.name),
+                  const SizedBox(width: 8),
+                  Flexible(child: Text(file.name, maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
+                ])))),
+            child: card,
+          );
+        }
         return Draggable<File>(
           data:File(file.path),
           feedback:Material(
@@ -3033,6 +3073,7 @@ class DynamicMediaCardFrame extends StatefulWidget {
 }
 
 class _DynamicMediaCardFrameState extends State<DynamicMediaCardFrame> {
+  static final Map<String, double> _aspectCache = <String, double>{};
   double _aspectRatio = 1.48;
   ImageStream? _stream;
   ImageStreamListener? _listener;
@@ -3048,7 +3089,7 @@ class _DynamicMediaCardFrameState extends State<DynamicMediaCardFrame> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.imagePath != widget.imagePath) {
       _detachStream();
-      _aspectRatio = 1.48;
+      _aspectRatio = _aspectCache[widget.imagePath] ?? 1.48;
       _resolveAspectRatio();
     }
   }
@@ -3064,15 +3105,24 @@ class _DynamicMediaCardFrameState extends State<DynamicMediaCardFrame> {
   void _resolveAspectRatio() {
     final path = widget.imagePath;
     if (path == null || widget.isVideo) return;
-    final provider = ResizeImage(FileImage(File(path)), width: 240);
+    final cached = _aspectCache[path];
+    if (cached != null) {
+      _aspectRatio = cached;
+      return;
+    }
+    final provider = ResizeImage(FileImage(File(path)), width: 120);
     final stream = provider.resolve(ImageConfiguration.empty);
     _listener = ImageStreamListener(
       (ImageInfo info, bool _) {
         final w = info.image.width.toDouble();
         final h = info.image.height.toDouble();
-        if (w > 0 && h > 0 && mounted) {
+        if (w > 0 && h > 0) {
           final ratio = (w / h).clamp(0.68, 1.85);
-          if ((ratio - _aspectRatio).abs() > 0.02) {
+          _aspectCache[path] = ratio;
+          if (_aspectCache.length > 200) {
+            _aspectCache.remove(_aspectCache.keys.first);
+          }
+          if (mounted && (ratio - _aspectRatio).abs() > 0.02) {
             setState(() => _aspectRatio = ratio);
           }
         }

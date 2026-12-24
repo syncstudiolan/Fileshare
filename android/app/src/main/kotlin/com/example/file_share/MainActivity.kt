@@ -483,9 +483,12 @@ class MainActivity : FlutterActivity() {
      * the app's own storage while Android's temporary read grant is active.
      */
     private fun openExternalPdf(incoming: Intent?): Boolean {
-        if(incoming==null || incoming.action !in setOf(
-            Intent.ACTION_VIEW,Intent.ACTION_SEND))return false
-        val uri=if(incoming.action==Intent.ACTION_VIEW)incoming.data
+        if(incoming==null)return false
+        val isView = incoming.action == Intent.ACTION_VIEW
+        val isShareToPdf = incoming.action == Intent.ACTION_SEND &&
+            incoming.component?.className?.endsWith("ShareToPdfActivity") == true
+        if(!isView && !isShareToPdf)return false
+        val uri=if(isView)incoming.data
             else androidx.core.content.IntentCompat.getParcelableExtra(
                 incoming,Intent.EXTRA_STREAM,Uri::class.java)
         if(uri==null || uri.scheme !in setOf("content","file"))return false
