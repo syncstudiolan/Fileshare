@@ -233,12 +233,15 @@ class DesktopDscNativeBridge {
     if (Platform.isWindows) {
       final exeDir = File(Platform.resolvedExecutable).parent.path;
       candidates.add('$exeDir\\fileshare_dsc.dll');
-      candidates.add('D:\\FileShare\\android\\dsc-rust\\target\\release\\fileshare_dsc.dll');
+      candidates.add(
+          '${Directory.current.path}\\android\\dsc-rust\\target\\release\\fileshare_dsc.dll');
       candidates.add('fileshare_dsc.dll');
     } else if (Platform.isMacOS) {
       final exeDir = File(Platform.resolvedExecutable).parent.path;
       candidates.add('$exeDir/../Frameworks/libfileshare_dsc.dylib');
       candidates.add('$exeDir/libfileshare_dsc.dylib');
+      candidates.add(
+          '${Directory.current.path}/android/dsc-rust/target/release/libfileshare_dsc.dylib');
       candidates.add('libfileshare_dsc.dylib');
     }
     for (final path in candidates) {
