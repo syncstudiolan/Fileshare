@@ -103,6 +103,12 @@ if(EXISTS "${FILESHARE_DSC_DLL}")
     COMPONENT Runtime)
 endif()
 
+# Bundle Microsoft Visual C++ 2015-2022 runtime DLLs (msvcp140.dll, vcruntime140.dll,
+# vcruntime140_1.dll) next to file_share.exe so every Windows machine launches cleanly.
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "${INSTALL_BUNDLE_LIB_DIR}")
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_NO_WARNINGS TRUE)
+include(InstallRequiredSystemLibraries)
+
 # Copy the native assets provided by the hook/build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

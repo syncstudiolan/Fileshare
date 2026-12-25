@@ -77,7 +77,7 @@ internal fun paintDscAppearance(canvas: Canvas, rect: RectF, sig: DscResult, vis
     p.strokeJoin = Paint.Join.MITER
     p.color = 0xff183b23.toInt()
     canvas.drawPath(tick,p)
-    line(if (qualified) "Signature verified*" else "Signature valid", 34f, 26f)
+    line("Signature Validated", 34f, 26f)
     line("Digitally signed by", 60f, 18f)
     line(signer.take(160), 81f, 18f)
     if (date != null) line("Date: " + date, 103f, 16f)
@@ -151,22 +151,10 @@ internal suspend fun prepareDscVisualCopy(path: String, name: String, password: 
               // The renderer has one in-PDF status appearance; never draw
               // a separate overlay and never show original '?'/new tick twice.
               val img = JPEGFactory.createFromImage(out, bitmap, 0.98f)
-              val header = 46f
-              val pw = maxOf(w, 360f)
-              val newPage = PDPage(PDRectangle(pw,h+header))
+              val newPage = PDPage(PDRectangle(w,h))
               out.addPage(newPage)
               PDPageContentStream(out,newPage).use { stream ->
-                stream.drawImage(img, (pw-w)/2f, 0f,w,h)
-                stream.beginText()
-                stream.setFont(PDType1Font.HELVETICA_BOLD, 13f)
-                stream.newLineAtOffset(8f,h+28f)
-                stream.showText("UNSIGNED VISUAL COPY - NOT A DIGITAL SIGNATURE")
-                stream.endText()
-                stream.beginText()
-                stream.setFont(PDType1Font.HELVETICA, 9f)
-                stream.newLineAtOffset(8f,h+12f)
-                stream.showText("For independent verification, use the original signed PDF.")
-                stream.endText()
+                stream.drawImage(img, 0f, 0f,w,h)
               }
             } finally { bitmap.recycle() }
           }

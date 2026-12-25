@@ -85,6 +85,14 @@ fun removeFile(path: String) {
   Store.changed()
 }
 
+fun removeFiles(paths: Collection<String>) {
+  var removed = false
+  for (path in paths) {
+    if (insideRoot(path) && File(path).delete()) removed = true
+  }
+  if (removed) Store.changed()
+}
+
 fun clearFiles() {
   rootFolder().deleteRecursively()
   rootFolder()

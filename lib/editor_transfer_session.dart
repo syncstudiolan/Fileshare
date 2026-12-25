@@ -84,6 +84,24 @@ class EditorSessionStore {
   }
 }
 
+/// Registry so active editors flush their draft before an external share
+/// returns the user straight to the File Share Cart.
+class EditorDraftFlushRegistry {
+  static final Set<Future<void> Function()> _handlers =
+      <Future<void> Function()>{};
+  static void register(Future<void> Function() handler) =>
+      _handlers.add(handler);
+  static void unregister(Future<void> Function() handler) =>
+      _handlers.remove(handler);
+  static Future<void> flushAll() async {
+    for (final handler in List<Future<void> Function()>.of(_handlers)) {
+      try {
+        await handler();
+      } catch (_) {}
+    }
+  }
+}
+
 /// True only after staging succeeds. Navigates back to the existing single
 /// dashboard/inbox instead of creating a second Cart UI or transferring files.
 void returnToFileShareCart(BuildContext context){

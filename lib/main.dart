@@ -93,11 +93,17 @@ Future<void> main([List<String> args = const []]) async {
       : desktop ? WindowsBackground.instance.notifyReceived(file)
           : Future<void>.value();
   if (desktop) {
+    final dropArgs = args
+        .where((a) => !a.startsWith('--') && a.trim().isNotEmpty)
+        .toList();
     // No second process may steal the LAN listener. Only an explicit open
     // should focus a running app; login launches must remain silent.
     if (!await WindowsBackground.instance.acquireSingleInstance(
-        showExisting:!backgroundLaunch)) {
+        showExisting:!backgroundLaunch, launchPaths: dropArgs)) {
       exit(0);
+    }
+    if (dropArgs.isNotEmpty) {
+      WindowsBackground.instance.enqueueExternalDropPaths(dropArgs);
     }
     try {
       await WindowsBackground.instance.initialize(launchHidden:backgroundLaunch);
@@ -137,11 +143,34 @@ class WindowsBackground with WindowListener, desktop_tray.TrayListener {
   bool _trayReady = false, _exiting = false, _notificationsReady = false;
   RandomAccessFile? _instanceLock;
   ServerSocket? _controlChannel;
+  final List<String> _pendingExternalDropPaths = <String>[];
+  Future<void> Function(List<String> paths)? onExternalDropPaths;
+
+  void enqueueExternalDropPaths(List<String> paths) {
+    final clean = paths.where((p) => p.trim().isNotEmpty).toList();
+    if (clean.isEmpty) return;
+    final handler = onExternalDropPaths;
+    if (handler != null) {
+      unawaited(handler(clean));
+    } else {
+      _pendingExternalDropPaths.addAll(clean);
+    }
+  }
+
+  List<String> takePendingExternalDropPaths() {
+    if (_pendingExternalDropPaths.isEmpty) return const [];
+    final copy = List<String>.of(_pendingExternalDropPaths);
+    _pendingExternalDropPaths.clear();
+    return copy;
+  }
 
   /// A private OS file lock prevents two copies of the Windows EXE from
   /// owning the fixed LAN TCP listener. If a copy is already active, ask it
   /// to open its tray window rather than showing a second broken dashboard.
-  Future<bool> acquireSingleInstance({bool showExisting=true}) async {
+  Future<bool> acquireSingleInstance({
+    bool showExisting=true,
+    List<String> launchPaths=const [],
+  }) async {
     if (!Platform.isWindows && !Platform.isMacOS) return true;
     final folder = await getApplicationSupportDirectory();
     final lockFile = File(folder.path + Platform.pathSeparator +
@@ -154,12 +183,12 @@ class WindowsBackground with WindowListener, desktop_tray.TrayListener {
       _instanceLock = handle;
     } on FileSystemException {
       await handle?.close();
-      if(showExisting){
+      if(showExisting || launchPaths.isNotEmpty){
         try {
           final existing = await Socket.connect(
             InternetAddress.loopbackIPv4, 49312,
             timeout: const Duration(milliseconds: 600));
-          existing.write('SHOW\\n');
+          existing.write('${jsonEncode({'action': 'SHOW', 'paths': launchPaths})}\n');
           await existing.flush();
           existing.destroy();
         } catch (e) {
@@ -172,8 +201,29 @@ class WindowsBackground with WindowListener, desktop_tray.TrayListener {
       _controlChannel = await ServerSocket.bind(
         InternetAddress.loopbackIPv4, 49312);
       _controlChannel!.listen((socket) {
-        socket.destroy();
-        unawaited(showWindow());
+        final buf = <int>[];
+        socket.listen(
+          (chunk) => buf.addAll(chunk),
+          onDone: () {
+            socket.destroy();
+            unawaited(showWindow());
+            final raw = utf8.decode(buf, allowMalformed: true).trim();
+            if (raw.startsWith('{')) {
+              try {
+                final decoded = jsonDecode(raw);
+                if (decoded is Map && decoded['paths'] is List) {
+                  final paths = (decoded['paths'] as List)
+                      .whereType<String>()
+                      .where((p) => p.trim().isNotEmpty)
+                      .toList();
+                  if (paths.isNotEmpty) enqueueExternalDropPaths(paths);
+                }
+              } catch (_) {}
+            }
+          },
+          onError: (_) => socket.destroy(),
+          cancelOnError: true,
+        );
       });
     } catch (e) {
       debugPrint('Optional local show-window channel unavailable: $e');
@@ -308,6 +358,9 @@ class WindowsBackground with WindowListener, desktop_tray.TrayListener {
         await const MethodChannel('file_share.desktop')
           .invokeMethod<void>('allowShow');
       }catch(e){debugPrint('macOS explicit window show: $e');}
+    }
+    if (await windowManager.isMinimized()) {
+      await windowManager.restore();
     }
     await windowManager.show();
     await windowManager.maximize();
@@ -1038,7 +1091,7 @@ class _LoginPageState extends State<LoginPage> {
     super.initState();
     final cloud=PersonalCloud.instance;
     _workerUrl.text=cloud.workerOrigin??'';
-    _email.text=cloud.accountEmail??'';
+    _email.text='';
   }
   @override void dispose(){
     _name.dispose();_phone.dispose();_email.dispose();_password.dispose();_workerUrl.dispose();
@@ -1284,7 +1337,7 @@ class _LoginPageState extends State<LoginPage> {
                               Text(
                                 _register
                                     ? 'Sign up to request access from Master Admin.'
-                                    : 'Sign in for Cloud & QR sharing, or continue offline on LAN.',
+                                    : 'Login for Cloud & QR sharing, or continue offline on LAN.',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 13,
@@ -1406,7 +1459,7 @@ class _LoginPageState extends State<LoginPage> {
                                           height: 22,
                                           child: CircularProgressIndicator(strokeWidth: 2),
                                         )
-                                      : Text(_register ? 'Sign Up' : 'Sign In'),
+                                      : Text(_register ? 'Sign Up' : 'Login'),
                                 ),
                               ),
                               const SizedBox(height: 10),
@@ -1433,7 +1486,7 @@ class _LoginPageState extends State<LoginPage> {
                                               _error = null;
                                             }),
                                     child: Text(_register
-                                        ? 'Already approved? Sign In'
+                                        ? 'Already approved? Login'
                                         : 'New here? Sign Up'),
                                   ),
                                   if (!_register)
@@ -2017,9 +2070,11 @@ class _TransferBubblePainter extends CustomPainter {
       path.lineTo(right-1,mid+12);
     }
     path.close();
-    // Raised 3D depth, subtle bevel and cool top-left highlight.
-    canvas.drawShadow(path,Colors.black.withValues(alpha:dark ? .46 : .23),13,false);
-    canvas.drawShadow(path,accent.withValues(alpha:dark ? .18 : .19),6,false);
+    canvas.drawShadow(path,
+      Colors.black.withValues(alpha: dark ? .42 : .20),
+      10,
+      false,
+    );
     // Deep leafy green on incoming/received cards, and the unchanged cool
     // blue gradient on sent cards. Avoid pale green stops: white text must
     // remain legible on every part of the raised surface.
@@ -3481,6 +3536,7 @@ class _FileShareCardArrivalState extends State<FileShareCardArrival>
     super.dispose();
   }
   @override Widget build(BuildContext context) {
+    if (!widget.animate) return RepaintBoundary(child: widget.child);
     return RepaintBoundary(child:FadeTransition(opacity:_curve,
       child:SlideTransition(position:Tween<Offset>(
         begin:Offset(widget.incoming?-.07:.07,.08),end:Offset.zero,
@@ -3874,11 +3930,13 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
         isFileSelected:(f)=>_selectedFiles.contains(_cloudFileKey(f)),
         fileSelectionActive:active,onFileSelect:_selectCloudFile);
     final key=_keyOf(g);
-    _pendingArrivalKeys.remove(key);
+    final animate=(Platform.isAndroid || Platform.isIOS)
+      ? false
+      : _pendingArrivalKeys.remove(key);
     final incoming=g.lan?.first.incoming ??
       (g.cloud!=null && g.cloud!.first.senderId!=appLan.deviceId);
     return FileShareCardArrival(
-      key:ValueKey('arrival:$key'),animate:true,incoming:incoming,
+      key:ValueKey('arrival:$key'),animate:animate,incoming:incoming,
       child:Padding(
         padding:const EdgeInsets.symmetric(vertical:3),
         child:GestureDetector(
@@ -4047,6 +4105,15 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     PersonalCloud.instance.addListener(_changed);
     ImageEditingCart.instance.addListener(_importEditedCart);
     _importEditedCart();
+    if (Platform.isWindows || Platform.isMacOS) {
+      WindowsBackground.instance.onExternalDropPaths = _handleExternalDropToCart;
+      final queued = WindowsBackground.instance.takePendingExternalDropPaths();
+      if (queued.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(_handleExternalDropToCart(queued));
+        });
+      }
+    }
     if (widget.enableBackends) WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(PersonalCloud.instance.verifyIfNeeded());
       appLan.start().then((_) async {
@@ -4136,6 +4203,19 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     });
   }
 
+  Future<void> _handleExternalDropToCart(List<String> paths) async {
+    if (!mounted || paths.isEmpty) return;
+    if (Platform.isWindows || Platform.isMacOS) {
+      unawaited(WindowsBackground.instance.showWindow());
+    }
+    await EditorDraftFlushRegistry.flushAll();
+    if (!mounted) return;
+    _desktopNavigator.currentState?.popUntil((route) => route.isFirst);
+    fileShareNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    await _importDroppedPaths(paths);
+  }
+
   Future<void> _importEditedCart() async {
     if(!mounted)return;
     final added=ImageEditingCart.instance.takeAll();
@@ -4168,6 +4248,9 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     appLan.removeListener(_changed);
     PersonalCloud.instance.removeListener(_changed);
     ImageEditingCart.instance.removeListener(_importEditedCart);
+    if (WindowsBackground.instance.onExternalDropPaths == _handleExternalDropToCart) {
+      WindowsBackground.instance.onExternalDropPaths = null;
+    }
     super.dispose();
   }
 
@@ -4412,10 +4495,15 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
         sizes.add(await file.length());
       }
       if(sources.isEmpty)return;
+      await EditorDraftFlushRegistry.flushAll();
+      if(!mounted)return;
+      _desktopNavigator.currentState?.popUntil((route)=>route.isFirst);
+      fileShareNavigatorKey.currentState?.popUntil((route)=>route.isFirst);
+      Navigator.of(context).popUntil((route)=>route.isFirst);
       setState((){
         _staged.add(PendingBatch(LanEngine.newId(),sources,names,sizes));
       });
-      _snack('Shared files are ready. Tap Send when you want to transmit.');
+      _snack('Shared files are ready in Cart. Tap Send when you want to transmit.');
     }catch(e){_snack('Could not import shared files: '+e.toString());}
   }
 
@@ -5417,7 +5505,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
             collectDropItem(item);
           }
           if (dropped.isNotEmpty) {
-            await _importDroppedPaths(dropped);
+            await _handleExternalDropToCart(dropped);
           }
         },
         child: Stack(
@@ -6529,7 +6617,7 @@ class _MyQrPageState extends State<MyQrPage> {
                       label:const Text('Share QR')),
                     OutlinedButton.icon(
                       onPressed:_busy?null:()=>_run(
-                        ()=>printGuestQr(link)),
+                        ()=>printGuestQr(link, context: context)),
                       icon:const Icon(Icons.print_rounded),
                       label:const Text('Print QR')),
                     OutlinedButton.icon(

@@ -116,12 +116,14 @@ class _ImageEditingPageState extends State<ImageEditingPage> {
   @override
   void initState(){
     super.initState();
+    EditorDraftFlushRegistry.register(_saveDraft);
     _name=widget.sourceName??widget.draft?.name??'edited-image.png';
     if(_name.toLowerCase().endsWith('.png'))_format='PNG';
     unawaited(_load());
     unawaited(_loadRecentColors());
   }
   @override void dispose(){
+    EditorDraftFlushRegistry.unregister(_saveDraft);
     _erasePreview?.dispose();
     _eraseRestoration?.dispose();
     _targetKbController.dispose();

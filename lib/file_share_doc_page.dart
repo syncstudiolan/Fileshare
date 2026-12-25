@@ -58,6 +58,7 @@ class _FileShareDocPageState extends State<FileShareDocPage>{
   @override
   void initState(){
     super.initState();
+    EditorDraftFlushRegistry.register(_saveSessionDraft);
     if(widget.sourcePath!=null){
       unawaited(_openFile(File(widget.sourcePath!),
         name:widget.sourceName));
@@ -65,8 +66,18 @@ class _FileShareDocPageState extends State<FileShareDocPage>{
   }
   @override
   void dispose(){
+    EditorDraftFlushRegistry.unregister(_saveSessionDraft);
     for(final c in _controllers.values)c.dispose();
     super.dispose();
+  }
+  Future<void> _saveSessionDraft()async{
+    final source=_source;
+    if(source==null||_document==null)return;
+    await EditorSessionStore.instance.save('document',source.absolute.path,{
+      'text':{for(final e in _controllers.entries)e.key:e.value.text},
+      'paper':_paperSize,'landscape':_landscape,
+      'layoutDirty':_pageLayoutDirty,
+    });
   }
   void _toggleWordStyle(String format){
     final id=_selectedWordParagraph;

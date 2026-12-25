@@ -109,8 +109,8 @@ internal fun replaceDscNamedStatusLayers(
   val caption = layer("n4") { _, _ -> }
   val box = caption.bBox
   val label = when (verdict) {
-    DscAppearanceVerdict.VALID -> "Signature valid"
-    DscAppearanceVerdict.VERIFIED_WITH_WARNINGS -> "Integrity verified*"
+    DscAppearanceVerdict.VALID -> "Signature Validated"
+    DscAppearanceVerdict.VERIFIED_WITH_WARNINGS -> "Signature Validated"
     DscAppearanceVerdict.INVALID -> "Signature Invalid"
     DscAppearanceVerdict.UNKNOWN -> "Not Verified"
   }

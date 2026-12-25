@@ -87,11 +87,24 @@ async function checkUserQuota(env, actor, additionalBytes) {
   };
 }
 
+async function timingSafeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ]);
+  const va = new Uint8Array(ha);
+  const vb = new Uint8Array(hb);
+  let diff = 0;
+  for (let i = 0; i < va.length; i++) diff |= va[i] ^ vb[i];
+  return diff === 0;
+}
+
 async function resolveActor(request, env) {
   const credential = request.headers.get('authorization');
   if (!env.OWNER_TOKEN || !credential?.startsWith('Bearer ')) return null;
   const token = credential.slice(7);
-  if (token === env.OWNER_TOKEN) {
+  if (await timingSafeEqual(token, env.OWNER_TOKEN)) {
     return {
       userId: 'owner',
       email: (env.MASTER_ADMIN_EMAIL || 'admin@fileshare.local').trim().toLowerCase(),
@@ -129,6 +142,10 @@ async function resolveActor(request, env) {
   if (user.role !== 'master_admin' && user.license_expires_at != null &&
       user.license_expires_at <= Date.now()) {
     return {denied: true, status: 'expired', error: 'License expired. Contact Master Admin.'};
+  }
+  if (user.last_password_reset_at != null &&
+      Number(session.iat || 0) < Number(user.last_password_reset_at)) {
+    return null;
   }
   return {
     userId: user.id,
@@ -430,8 +447,9 @@ const hmacKey = env => crypto.subtle.importKey('raw', enc.encode(env.OWNER_TOKEN
   {name: 'HMAC', hash: 'SHA-256'}, false, ['sign', 'verify']);
 
 async function makeSession(email, env, uid = null, role = 'user') {
-  const exp = Date.now() + AUTH_PERIOD;
-  const payload = b64url(enc.encode(JSON.stringify({v: 1, email, uid, role, exp})));
+  const iat = Date.now();
+  const exp = iat + AUTH_PERIOD;
+  const payload = b64url(enc.encode(JSON.stringify({v: 1, email, uid, role, iat, exp})));
   const mac = await crypto.subtle.sign('HMAC', await hmacKey(env),
     enc.encode('fileshare.session.' + payload));
   return {token: payload + '.' + b64url(mac), exp};
@@ -552,6 +570,27 @@ async function sendResetEmailIfConfigured(env, toEmail, resetUrl) {
   } catch (_) { return false; }
 }
 
+async function isRateLimited(env, key, maxFailures, now, windowMs = 15 * 60 * 1000) {
+  await env.DB.prepare('DELETE FROM auth_attempts WHERE changed_at<?').bind(now - windowMs).run();
+  const row = await env.DB.prepare('SELECT failures FROM auth_attempts WHERE id=?').bind(key).first();
+  return (row?.failures ?? 0) >= maxFailures;
+}
+
+async function bumpRateLimit(env, keys, now) {
+  for (const key of keys) {
+    await env.DB.prepare(
+      'INSERT INTO auth_attempts(id,failures,changed_at) VALUES(?,1,?) ' +
+      'ON CONFLICT(id) DO UPDATE SET failures=failures+1,changed_at=excluded.changed_at'
+    ).bind(key, now).run();
+  }
+}
+
+async function clearRateLimit(env, keys) {
+  for (const key of keys) {
+    await env.DB.prepare('DELETE FROM auth_attempts WHERE id=?').bind(key).run();
+  }
+}
+
 async function authApi(request, env, url) {
   if (url.pathname === '/v1/auth/me' && request.method === 'GET') {
     const actor = await resolveActor(request, env);
@@ -577,6 +616,18 @@ async function authApi(request, env, url) {
       return fail('Valid email address required');
     }
     const now = Date.now();
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+    const [ipKey, acctKey] = await Promise.all([
+      digest(env.OWNER_TOKEN + ':forgot:' + ip),
+      digest(env.OWNER_TOKEN + ':forgot-acct:' + email),
+    ]);
+    if (await isRateLimited(env, ipKey, 5, now) || await isRateLimited(env, acctKey, 3, now)) {
+      return fail('Too many reset requests; retry later', 429);
+    }
+    await bumpRateLimit(env, [ipKey, acctKey], now);
+    if (!env.RESEND_API_KEY) {
+      return fail('Email password reset is not configured on this server. Contact Master Admin to reset your password.', 503);
+    }
     let user = await env.DB.prepare('SELECT id, email, status FROM users WHERE email=?').bind(email).first();
     const adminEmail = (env.MASTER_ADMIN_EMAIL || '').trim().toLowerCase();
     if (!user && adminEmail && email === adminEmail && env.MASTER_ADMIN_PASSWORD) {
@@ -589,40 +640,42 @@ async function authApi(request, env, url) {
         'master_admin', 'active', 'unlimited', 0, -1, now, now, now).run();
       user = await env.DB.prepare('SELECT id, email, status FROM users WHERE email=?').bind(email).first();
     }
-    if (!user || user.status === 'deleted') {
-      return fail('Account not found', 404);
+    if (user && user.status !== 'deleted') {
+      const token = id().replace(/-/g, '') + id().replace(/-/g, '').slice(0, 12);
+      const expires = now + 3600 * 1000;
+      await env.DB.prepare(
+        'INSERT INTO password_resets(token,user_id,email,expires_at,created_at) VALUES(?,?,?,?,?)'
+      ).bind(token, user.id, email, expires, now).run();
+      const resetUrl = new URL('/reset-password?token=' + token, request.url).href;
+      await sendResetEmailIfConfigured(env, email, resetUrl);
     }
-    const token = id().replace(/-/g, '') + id().replace(/-/g, '').slice(0, 12);
-    const expires = now + 3600 * 1000;
-    await env.DB.prepare(
-      'INSERT INTO password_resets(token,user_id,email,expires_at,created_at) VALUES(?,?,?,?,?)'
-    ).bind(token, user.id, email, expires, now).run();
-    const resetUrl = new URL('/reset-password?token=' + token, request.url).href;
-    const emailSent = await sendResetEmailIfConfigured(env, email, resetUrl);
     return json({
       ok: true,
-      emailSent,
-      resetToken: emailSent ? undefined : token,
-      resetUrl: emailSent ? undefined : resetUrl,
-      message: emailSent
-        ? 'Password reset link sent to ' + email
-        : 'Reset link generated (no mail provider configured; open link or use reset code).',
+      emailSent: true,
+      message: 'If an account exists for ' + email + ', a password reset link has been sent.',
     });
   }
   if (request.method === 'POST' && url.pathname === '/v1/auth/reset-password') {
+    const now = Date.now();
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+    const resetIpKey = await digest(env.OWNER_TOKEN + ':reset:' + ip);
+    if (await isRateLimited(env, resetIpKey, 8, now)) {
+      return fail('Too many reset attempts; retry later', 429);
+    }
     const input = await request.json().catch(() => null);
     const token = String(input?.token ?? '').trim();
     const newPassword = input?.newPassword;
     if (!token || typeof newPassword !== 'string' || newPassword.length < 6 || newPassword.length > 1024) {
       return fail('Valid reset token and new password (6+ characters) required');
     }
-    const now = Date.now();
     const row = await env.DB.prepare(
       'SELECT token, user_id, email, expires_at, used_at FROM password_resets WHERE token=?'
     ).bind(token).first();
     if (!row || row.used_at != null || row.expires_at <= now) {
+      await bumpRateLimit(env, [resetIpKey], now);
       return fail('Reset link expired or already used', 400);
     }
+    await clearRateLimit(env, [resetIpKey]);
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const hash = await derivePassword(newPassword, salt, env);
     await env.DB.batch([
@@ -648,6 +701,13 @@ async function authApi(request, env, url) {
 
   // Client self-signup -> enters Pending state for Master Admin approval.
   if (url.pathname === '/v1/auth/signup') {
+    const now = Date.now();
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+    const signupIpKey = await digest(env.OWNER_TOKEN + ':signup:' + ip);
+    if (await isRateLimited(env, signupIpKey, 10, now)) {
+      return fail('Too many signup requests; retry later', 429);
+    }
+    await bumpRateLimit(env, [signupIpKey], now);
     const adminEmail = (env.MASTER_ADMIN_EMAIL || '').trim().toLowerCase();
     if (adminEmail && email === adminEmail) {
       return fail('This email is reserved', 409);
@@ -661,7 +721,6 @@ async function authApi(request, env, url) {
       }
       return fail('Account already exists. Please log in.', 409);
     }
-    const now = Date.now();
     const userId = id();
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const phone = String(input?.phone ?? '').trim().slice(0, 32);
@@ -681,7 +740,9 @@ async function authApi(request, env, url) {
 
   // Legacy first-owner register (preserved for compatibility).
   if (url.pathname === '/v1/auth/register') {
-    if (request.headers.get('authorization') !== 'Bearer ' + env.OWNER_TOKEN)
+    const cred = request.headers.get('authorization') || '';
+    const bearer = cred.startsWith('Bearer ') ? cred.slice(7) : '';
+    if (!await timingSafeEqual(bearer, env.OWNER_TOKEN))
       return fail('Owner setup secret required for first registration', 403);
     if (await env.DB.prepare('SELECT email FROM accounts LIMIT 1').first())
       return fail('Owner account already registered', 409);
@@ -694,15 +755,19 @@ async function authApi(request, env, url) {
     return json({ok: true, email, session: session.token, expiresAt: session.exp}, 201);
   }
 
-  // Login: rate-limited check.
+  // Login: multi-layer rate-limited check (IP+email, email-wide, and IP-wide).
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
-  const key = await digest(env.OWNER_TOKEN + ':' + ip + ':' + email);
+  const [key, acctKey, ipKey] = await Promise.all([
+    digest(env.OWNER_TOKEN + ':' + ip + ':' + email),
+    digest(env.OWNER_TOKEN + ':acct:' + email),
+    digest(env.OWNER_TOKEN + ':ip:' + ip),
+  ]);
   const now = Date.now();
-  await env.DB.prepare('DELETE FROM auth_attempts WHERE changed_at<?')
-    .bind(now - 15 * 60 * 1000).run();
-  const attempts = await env.DB.prepare('SELECT failures FROM auth_attempts WHERE id=?')
-    .bind(key).first();
-  if ((attempts?.failures ?? 0) >= 8) return fail('Too many attempts; retry later', 429);
+  if (await isRateLimited(env, key, 8, now) ||
+      await isRateLimited(env, acctKey, 15, now) ||
+      await isRateLimited(env, ipKey, 30, now)) {
+    return fail('Too many attempts; retry later', 429);
+  }
 
   // Master Admin secret login bootstrap (respects password resets if performed).
   const adminEmail = (env.MASTER_ADMIN_EMAIL || '').trim().toLowerCase();
@@ -710,11 +775,11 @@ async function authApi(request, env, url) {
   if (adminEmail && adminPass && email === adminEmail) {
     let adminRow = await env.DB.prepare('SELECT * FROM users WHERE email=?').bind(email).first();
     const hasReset = adminRow && adminRow.last_password_reset_at != null;
-    const matchesSecret = !hasReset && password === adminPass;
+    const matchesSecret = !hasReset && await timingSafeEqual(password, adminPass);
     const matchesResetHash = hasReset &&
       (await derivePassword(password, from64(adminRow.salt), env)) === adminRow.hash;
     if (matchesSecret || matchesResetHash) {
-      await env.DB.prepare('DELETE FROM auth_attempts WHERE id=?').bind(key).run();
+      await clearRateLimit(env, [key, acctKey]);
       if (!adminRow) {
         const salt = crypto.getRandomValues(new Uint8Array(16));
         const adminId = 'master_admin';
@@ -744,6 +809,10 @@ async function authApi(request, env, url) {
         }, usage),
       });
     }
+    if (!matchesSecret && !matchesResetHash) {
+      await bumpRateLimit(env, [key, acctKey, ipKey], now);
+      return fail('Incorrect password', 401);
+    }
   }
 
   // Centralized multi-user table lookup.
@@ -752,13 +821,10 @@ async function authApi(request, env, url) {
   if (user) {
     const computed = await derivePassword(password, from64(user.salt), env);
     if (user.hash !== computed) {
-      await env.DB.prepare(
-        'INSERT INTO auth_attempts(id,failures,changed_at) VALUES(?,1,?) ' +
-        'ON CONFLICT(id) DO UPDATE SET failures=failures+1,changed_at=excluded.changed_at'
-      ).bind(key, now).run();
+      await bumpRateLimit(env, [key, acctKey, ipKey], now);
       return fail('Incorrect password', 401);
     }
-    await env.DB.prepare('DELETE FROM auth_attempts WHERE id=?').bind(key).run();
+    await clearRateLimit(env, [key, acctKey]);
     if (user.status === 'pending') {
       return fail('Account is pending Master Admin approval.', 403);
     }
@@ -802,21 +868,15 @@ async function authApi(request, env, url) {
   const account = await env.DB.prepare('SELECT salt,hash FROM accounts WHERE email=?')
     .bind(email).first();
   if (!account) {
-    await env.DB.prepare(
-      'INSERT INTO auth_attempts(id,failures,changed_at) VALUES(?,1,?) ' +
-      'ON CONFLICT(id) DO UPDATE SET failures=failures+1,changed_at=excluded.changed_at'
-    ).bind(key, now).run();
+    await bumpRateLimit(env, [key, acctKey, ipKey], now);
     return fail('Email address is not registered', 404);
   }
   const computed = await derivePassword(password, from64(account.salt), env);
   if (account.hash !== computed) {
-    await env.DB.prepare(
-      'INSERT INTO auth_attempts(id,failures,changed_at) VALUES(?,1,?) ' +
-      'ON CONFLICT(id) DO UPDATE SET failures=failures+1,changed_at=excluded.changed_at'
-    ).bind(key, now).run();
+    await bumpRateLimit(env, [key, acctKey, ipKey], now);
     return fail('Incorrect password', 401);
   }
-  await env.DB.prepare('DELETE FROM auth_attempts WHERE id=?').bind(key).run();
+  await clearRateLimit(env, [key, acctKey]);
   const session = await makeSession(email, env, null, 'master_admin');
   return json({ok: true, email, session: session.token, expiresAt: session.exp});
 }

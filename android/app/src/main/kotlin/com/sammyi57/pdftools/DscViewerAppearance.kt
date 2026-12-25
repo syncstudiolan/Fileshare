@@ -39,8 +39,8 @@ internal fun dscAppearanceVerdict(sig: DscResult): DscAppearanceVerdict = when {
  * from a modern-policy valid signature on both viewer and export.
  */
 internal fun dscAppearanceLabel(verdict: DscAppearanceVerdict): String = when(verdict) {
-  DscAppearanceVerdict.VALID -> "Signature valid"
-  DscAppearanceVerdict.VERIFIED_WITH_WARNINGS -> "Signature integrity verified*"
+  DscAppearanceVerdict.VALID -> "Signature Validated"
+  DscAppearanceVerdict.VERIFIED_WITH_WARNINGS -> "Signature Validated"
   DscAppearanceVerdict.INVALID -> "Signature invalid"
   DscAppearanceVerdict.UNKNOWN -> "Signature not established"
 }

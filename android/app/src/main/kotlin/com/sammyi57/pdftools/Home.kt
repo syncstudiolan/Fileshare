@@ -75,6 +75,9 @@ fun Home() {
   var q by rememberSaveable { mutableStateOf("") }
   var sendTarget by remember { mutableStateOf<Pair<Saved, Boolean>?>(null) }
   var targetPages by remember { mutableStateOf(0) }
+  var recentConfirm by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
+  var recentSelecting by remember { mutableStateOf(false) }
+  var recentSelected by remember { mutableStateOf(setOf<String>()) }
   androidx.compose.runtime.LaunchedEffect(sendTarget) {
     val f = sendTarget?.first ?: return@LaunchedEffect
     targetPages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -134,13 +137,61 @@ fun Home() {
         }
       }
       if (files.isNotEmpty()) Stagger(1) {
-        RecentPanel(files.take(12), { nav.show(Tab.Files) },
+        val visibleRecent = files.take(12)
+        val activeSelected = recentSelected.intersect(visibleRecent.map { it.path }.toSet())
+        RecentPanel(
+          visibleRecent,
+          selecting = recentSelecting,
+          selected = activeSelected,
+          onAll = { nav.show(Tab.Files) },
+          onToggleSelectMode = {
+            recentSelecting = !recentSelecting
+            if (!recentSelecting) recentSelected = emptySet()
+          },
+          onToggleItem = { path ->
+            recentSelected = if (path in recentSelected) recentSelected - path else recentSelected + path
+          },
+          onSelectAll = {
+            val allVisible = visibleRecent.map { it.path }.toSet()
+            recentSelected = if (activeSelected.size == allVisible.size) emptySet() else allVisible
+          },
           onOpen = { file -> scanProjectForPdf(file.path)?.let { nav.scan(it.id) } ?: openFile(file.path, file.name) },
           onShare = { file ->
             if (file.name.endsWith(".pdf", ignoreCase = true)) sendTarget = file to false
             else share(file.path, file.name)
           },
-          onCart = { file -> sendTarget = file to true })
+          onCart = { file -> sendTarget = file to true },
+          onDeleteOne = { file ->
+            recentConfirm = Triple(
+              "Delete this file?",
+              "\"${file.name}\" will be removed from this phone.",
+            ) { removeFile(file.path) }
+          },
+          onDeleteSelected = {
+            val targets = activeSelected.toList()
+            if (targets.isNotEmpty()) {
+              recentConfirm = Triple(
+                "Delete ${targets.size} files?",
+                "Selected recent files will be removed from this phone.",
+              ) {
+                removeFiles(targets)
+                recentSelected = emptySet()
+                recentSelecting = false
+              }
+            }
+          },
+          onDeleteAll = {
+            val targets = files.map { it.path }
+            recentConfirm = Triple(
+              "Delete all recent files?",
+              "All ${targets.size} recent files will be removed from this phone.",
+            ) {
+              removeFiles(targets)
+              recentSelected = emptySet()
+              recentSelecting = false
+            }
+          },
+        )
       }
       Row(
         Modifier.padding(top = 22.dp).horizontalScroll(rememberScrollState()),
@@ -202,6 +253,16 @@ fun Home() {
     if (targetPages > 0) PdfSendPicker(
       target.first.path, target.first.name, 1, targetPages,
       target.second, onClose = { sendTarget = null })
+  }
+  recentConfirm?.let { (title, message, run) ->
+    ConfirmDialog(
+      title = title,
+      message = message,
+      confirmLabel = "Delete",
+      danger = true,
+      onDismiss = { recentConfirm = null },
+      onConfirm = run,
+    )
   }
 }
 
@@ -317,32 +378,82 @@ private fun Stat(label: String, value: String) {
 // a small round share button.
 @Composable
 private fun RecentPanel(
-  recent: List<Saved>, onAll: () -> Unit,
+  recent: List<Saved>,
+  selecting: Boolean,
+  selected: Set<String>,
+  onAll: () -> Unit,
+  onToggleSelectMode: () -> Unit,
+  onToggleItem: (String) -> Unit,
+  onSelectAll: () -> Unit,
   onOpen: (Saved) -> Unit,
-  onShare: (Saved) -> Unit, onCart: (Saved) -> Unit,
+  onShare: (Saved) -> Unit,
+  onCart: (Saved) -> Unit,
+  onDeleteOne: (Saved) -> Unit,
+  onDeleteSelected: () -> Unit,
+  onDeleteAll: () -> Unit,
 ) {
   val shape = RoundedCornerShape(Radius.card)
   val ink = Brand.cherry
   val dim = ink.copy(alpha = 0.62f)
   Column(Modifier.padding(top = 12.dp).fillMaxWidth().clip(shape).background(Brand.cool, shape).grain().padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 6.dp)) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      T("RECENT", Type.caption, dim, Modifier.weight(1f))
-      T("All files", Type.small, dim, Modifier.tap(scaleTo = 0.92f, onClick = onAll).padding(horizontal = 6.dp, vertical = 2.dp))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+      T(if (selecting) "${selected.size} SELECTED" else "RECENT", Type.caption, dim, Modifier.weight(1f))
+      if (selecting) {
+        T(
+          if (selected.size == recent.size) "None" else "All",
+          Type.small,
+          ink,
+          Modifier.tap(scaleTo = 0.92f, onClick = onSelectAll).padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+        if (selected.isNotEmpty()) {
+          T(
+            "Delete (${selected.size})",
+            Type.small,
+            ink,
+            Modifier.tap(scaleTo = 0.92f, onClick = onDeleteSelected).padding(horizontal = 6.dp, vertical = 2.dp),
+          )
+        }
+        T("Cancel", Type.small, dim, Modifier.tap(scaleTo = 0.92f, onClick = onToggleSelectMode).padding(horizontal = 6.dp, vertical = 2.dp))
+      } else {
+        T("Select", Type.small, dim, Modifier.tap(scaleTo = 0.92f, onClick = onToggleSelectMode).padding(horizontal = 6.dp, vertical = 2.dp))
+        T("Clear all", Type.small, ink, Modifier.tap(scaleTo = 0.92f, onClick = onDeleteAll).padding(horizontal = 6.dp, vertical = 2.dp))
+        T("All files", Type.small, dim, Modifier.tap(scaleTo = 0.92f, onClick = onAll).padding(horizontal = 6.dp, vertical = 2.dp))
+      }
     }
     recent.forEach { f ->
+      val isSelected = f.path in selected
       Row(
-        Modifier.fillMaxWidth().tap(scaleTo = 0.98f, label = "Open ${stem(f.name)}") { onOpen(f) }.padding(vertical = 6.dp),
+        Modifier
+          .fillMaxWidth()
+          .tap(
+            scaleTo = 0.98f,
+            label = if (selecting) "Select ${stem(f.name)}" else "Open ${stem(f.name)}",
+            onLongClick = {
+              if (!selecting) onToggleSelectMode()
+              onToggleItem(f.path)
+            },
+          ) {
+            if (selecting) onToggleItem(f.path) else onOpen(f)
+          }
+          .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
+        if (selecting) {
+          Icon(if (isSelected) I.checkboxMarked else I.checkboxBlankOutline, 20.dp, ink)
+          Spacer(Modifier.size(10.dp))
+        }
         Column(Modifier.weight(1f)) {
           Marquee(stem(f.name), Type.item, ink)
           T("${kindOf(f.name).name.uppercase()} · ${fmtSize(f.size)} · ${fmtDate(f.modified)}", Type.small.copy(fontSize = 11.5.sp, lineHeight = 15.sp), dim, maxLines = 1)
         }
-        Spacer(Modifier.size(8.dp))
-        if (f.name.endsWith(".pdf", ignoreCase = true)) {
-          RoundBtn(I.plusBoxMultipleOutline, ink, Brand.cool, 34.dp, "Add to Cart") { onCart(f) }
+        if (!selecting) {
+          Spacer(Modifier.size(8.dp))
+          if (f.name.endsWith(".pdf", ignoreCase = true)) {
+            RoundBtn(I.plusBoxMultipleOutline, ink, Brand.cool, 34.dp, "Add to Cart") { onCart(f) }
+          }
+          RoundBtn(I.shareVariantOutline, ink, Brand.cool, 34.dp, "Share") { onShare(f) }
+          RoundBtn(I.deleteOutline, ink, Brand.cool, 34.dp, "Delete") { onDeleteOne(f) }
         }
-        RoundBtn(I.shareVariantOutline, ink, Brand.cool, 34.dp, "Share") { onShare(f) }
       }
     }
   }

@@ -3,6 +3,7 @@ import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
@@ -17,6 +18,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_top_notice.dart';
 import 'editor_transfer_session.dart' show returnToFileShareCart;
+import 'file_share_print_dialog.dart';
 import 'image_editing_storage.dart';
 
 typedef _VerifyNativeC = ffi.Pointer<ffi.Char> Function(
@@ -418,6 +420,7 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
   String? _error;
   List<DesktopDscSignature> _signatures = const [];
   List<_RasterizedPage> _pages = const [];
+  Map<DesktopDscSignature, Color> _sigBgColors = {};
   Set<String> _personalTrust = {};
   List<Uint8List> _bundledRoots = [];
   List<Uint8List> _importedRoots = [];
@@ -669,10 +672,12 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
         }
       }
       final rasterized = await _rasterizePdf(bytes, path, _password);
+      final sampledBg = await _sampleSignatureBgColors(rasterized, dsc.signatures);
       if (!mounted) return;
       setState(() {
         _pdfBytes = bytes;
         _signatures = dsc.signatures;
+        _sigBgColors = sampledBg;
         _error = dsc.error;
         _needsPassword = _isPasswordError(dsc.error);
         _pages = rasterized;
@@ -685,6 +690,80 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
         _error = e.toString();
       });
     }
+  }
+
+  Future<Map<DesktopDscSignature, Color>> _sampleSignatureBgColors(
+    List<_RasterizedPage> pages,
+    List<DesktopDscSignature> sigs,
+  ) async {
+    final result = <DesktopDscSignature, Color>{};
+    if (pages.isEmpty || sigs.isEmpty) return result;
+    final pageCache = <int, ({ByteData rgba, int w, int h})>{};
+    for (final s in sigs) {
+      final pageIdx = s.page ?? 0;
+      if (pageIdx < 0 || pageIdx >= pages.length) continue;
+      final pg = pages[pageIdx];
+      final r = s.rect;
+      if (r == null || r.length != 4 || pg.widthPt <= 0 || pg.heightPt <= 0) {
+        continue;
+      }
+      var decoded = pageCache[pageIdx];
+      if (decoded == null) {
+        try {
+          final codec = await ui.instantiateImageCodec(pg.pngBytes);
+          final frame = await codec.getNextFrame();
+          final byteData =
+              await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+          final w = frame.image.width;
+          final h = frame.image.height;
+          frame.image.dispose();
+          codec.dispose();
+          if (byteData != null && w > 0 && h > 0) {
+            decoded = (rgba: byteData, w: w, h: h);
+            pageCache[pageIdx] = decoded;
+          }
+        } catch (_) {}
+      }
+      if (decoded == null) continue;
+      final xMin = r[0] < r[2] ? r[0] : r[2];
+      final xMax = r[0] > r[2] ? r[0] : r[2];
+      final yMin = r[1] < r[3] ? r[1] : r[3];
+      final yMax = r[1] > r[3] ? r[1] : r[3];
+      final sx = decoded.w / pg.widthPt;
+      final sy = decoded.h / pg.heightPt;
+      final left = (xMin * sx).round();
+      final right = (xMax * sx).round();
+      final top = ((pg.heightPt - yMax) * sy).round();
+      final bottom = ((pg.heightPt - yMin) * sy).round();
+      final rs = <int>[], gs = <int>[], bs = <int>[];
+      void sampleAt(int px, int py) {
+        final cx = px.clamp(0, decoded!.w - 1);
+        final cy = py.clamp(0, decoded.h - 1);
+        final offset = (cy * decoded.w + cx) * 4;
+        if (offset + 2 >= decoded.rgba.lengthInBytes) return;
+        rs.add(decoded.rgba.getUint8(offset));
+        gs.add(decoded.rgba.getUint8(offset + 1));
+        bs.add(decoded.rgba.getUint8(offset + 2));
+      }
+      // Sample just outside all 4 edges of the signature box to match the page color.
+      for (var k = 1; k <= 5; k++) {
+        final t = k / 6.0;
+        final x = (left + (right - left) * t).round();
+        final y = (top + (bottom - top) * t).round();
+        sampleAt(x, top - 3);
+        sampleAt(x, bottom + 3);
+        sampleAt(left - 3, y);
+        sampleAt(right + 3, y);
+      }
+      if (rs.isNotEmpty) {
+        rs.sort();
+        gs.sort();
+        bs.sort();
+        final mid = rs.length ~/ 2;
+        result[s] = Color.fromARGB(255, rs[mid], gs[mid], bs[mid]);
+      }
+    }
+    return result;
   }
 
   Future<void> _revalidate() async {
@@ -802,29 +881,6 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
           build: (ctx) => pw.Stack(
             children: [
               pw.Positioned.fill(child: pw.Image(img, fit: pw.BoxFit.contain)),
-              pw.Positioned(
-                top: 8,
-                left: 12,
-                right: 12,
-                child: pw.Container(
-                  padding: const pw.EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 4),
-                  decoration: pw.BoxDecoration(
-                    color: pw_pdf.PdfColor.fromInt(0xE6FFFFFF),
-                    border: pw.Border.all(
-                        color: pw_pdf.PdfColor.fromInt(0xFF18834B), width: 1),
-                    borderRadius: pw.BorderRadius.circular(4),
-                  ),
-                  child: pw.Text(
-                    'UNSIGNED VISUAL COPY · Validated by File Share (${verified.first.displaySigner})',
-                    style: pw.TextStyle(
-                      fontSize: 10,
-                      fontWeight: pw.FontWeight.bold,
-                      color: pw_pdf.PdfColor.fromInt(0xFF171717),
-                    ),
-                  ),
-                ),
-              ),
               for (final s in pageSigs)
                 if (s.rect != null &&
                     s.rect!.length == 4 &&
@@ -863,13 +919,18 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
     return doc.save();
   }
 
-  pw.Widget _pwSignatureStamp(DesktopDscSignature s, double width, double height) =>
-      pw.Container(
+  pw.Widget _pwSignatureStamp(DesktopDscSignature s, double width, double height) {
+    final bg = _sigBgColors[s] ?? Colors.white;
+    final lum = 0.299 * (bg.r * 255.0) +
+        0.587 * (bg.g * 255.0) +
+        0.114 * (bg.b * 255.0);
+    final textHex = lum < 115 ? 0xFFF5F5F5 : 0xFF171717;
+    return pw.Container(
         width: width,
         height: height,
         padding: const pw.EdgeInsets.all(4),
         decoration: pw.BoxDecoration(
-          color: pw_pdf.PdfColor.fromInt(0xEAFFFFFF),
+          color: pw_pdf.PdfColor.fromInt(bg.toARGB32()),
           borderRadius: pw.BorderRadius.circular(3),
         ),
         child: pw.Stack(
@@ -917,39 +978,36 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
               mainAxisSize: pw.MainAxisSize.min,
               children: [
                 pw.Text(
-                  s.status == 'valid' ? 'Signature valid' : 'Signature verified*',
+                  'Signature Validated',
                   style: pw.TextStyle(
                     fontSize: 10.5,
                     fontWeight: pw.FontWeight.bold,
-                    color: pw_pdf.PdfColor.fromInt(0xFF171717),
+                    color: pw_pdf.PdfColor.fromInt(textHex),
                   ),
                 ),
                 pw.Text('Digitally signed by',
                     style: pw.TextStyle(
                         fontSize: 7.5,
-                        color: pw_pdf.PdfColor.fromInt(0xFF171717))),
+                        color: pw_pdf.PdfColor.fromInt(textHex))),
                 pw.Text(
                   s.displaySigner,
                   maxLines: 2,
                   style: pw.TextStyle(
                       fontSize: 8.5,
                       fontWeight: pw.FontWeight.bold,
-                      color: pw_pdf.PdfColor.fromInt(0xFF171717)),
+                      color: pw_pdf.PdfColor.fromInt(textHex)),
                 ),
                 if (s.date != null)
                   pw.Text('Date: ${s.date}',
                       style: pw.TextStyle(
                           fontSize: 7,
-                          color: pw_pdf.PdfColor.fromInt(0xFF171717))),
-                pw.Text('UNSIGNED VISUAL COPY',
-                    style: pw.TextStyle(
-                        fontSize: 7,
-                        color: pw_pdf.PdfColor.fromInt(0xFF171717))),
+                          color: pw_pdf.PdfColor.fromInt(textHex))),
               ],
             ),
           ],
         ),
       );
+  }
 
   Future<void> _saveValidatedPdf() async {
     if (_pdfBytes == null || _exporting) return;
@@ -992,20 +1050,11 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
 
   Future<void> _printValidatedPdf() async {
     if (_pdfBytes == null || _exporting) return;
-    setState(() => _exporting = true);
-    try {
-      final outBytes = await _buildValidatedCopyOrOriginal();
-      await Printing.layoutPdf(
-        name: _name ?? 'document.pdf',
-        onLayout: (_) async => outBytes,
-      );
-    } catch (e) {
-      if (mounted) {
-        FileShareTopNotice.show(context, 'Print failed: $e');
-      }
-    } finally {
-      if (mounted) setState(() => _exporting = false);
-    }
+    await showFileSharePrintDialog(
+      context,
+      title: _name ?? 'document.pdf',
+      loadPdfBytes: _buildValidatedCopyOrOriginal,
+    );
   }
 
   Future<void> _sendToCart() async {
@@ -1303,10 +1352,15 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
     double viewW,
     double viewH,
   ) {
+    final bg = _sigBgColors[sig] ?? Colors.white;
+    final lum = 0.299 * (bg.r * 255.0) +
+        0.587 * (bg.g * 255.0) +
+        0.114 * (bg.b * 255.0);
+    final inkColor = lum < 115 ? const Color(0xFFF5F5F5) : const Color(0xFF171717);
     final badge = Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.90),
+        color: bg,
         borderRadius: BorderRadius.circular(4),
       ),
       child: CustomPaint(
@@ -1319,18 +1373,16 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                sig.status == 'valid'
-                    ? 'Signature valid'
-                    : 'Integrity verified*',
-                style: const TextStyle(
-                  color: Color(0xFF171717),
+                'Signature Validated',
+                style: TextStyle(
+                  color: inkColor,
                   fontWeight: FontWeight.w800,
                   fontSize: 12.5,
                 ),
               ),
-              const Text(
+              Text(
                 'Digitally signed by',
-                style: TextStyle(color: Color(0xFF171717), fontSize: 9.5),
+                style: TextStyle(color: inkColor, fontSize: 9.5),
               ),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 195),
@@ -1338,8 +1390,8 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
                   sig.displaySigner,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFF171717),
+                  style: TextStyle(
+                    color: inkColor,
                     fontWeight: FontWeight.w700,
                     fontSize: 10.5,
                   ),
@@ -1348,8 +1400,7 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
               if (sig.date != null)
                 Text(
                   'Date: ${sig.date}',
-                  style:
-                      const TextStyle(color: Color(0xFF171717), fontSize: 9),
+                  style: TextStyle(color: inkColor, fontSize: 9),
                 ),
             ],
           ),

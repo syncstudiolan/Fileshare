@@ -7,6 +7,8 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'file_share_print_dialog.dart';
+
 /// Creates a real, scannable Guest QR graphic and lays it out on one A4 sheet.
 /// Never prints only the token or link; all QR modules are rendered into PNG.
 Future<Uint8List> buildGuestQrPrintPdf(String link) async {
@@ -63,12 +65,20 @@ Future<Uint8List> buildGuestQrPrintPdf(String link) async {
   return document.save();
 }
 
-/// Opens the platform printer/preview dialog; it does not write to Cloudflare
-/// and cannot disable or regenerate the owner's persistent Guest QR.
-Future<void> printGuestQr(String link) async {
-  final pdf=await buildGuestQrPrintPdf(link);
+/// Opens the Chrome-style Print Preview & Settings dialog; it does not write to
+/// Cloudflare and cannot disable or regenerate the owner's persistent Guest QR.
+Future<void> printGuestQr(String link, {BuildContext? context}) async {
+  if (context != null && context.mounted) {
+    await showFileSharePrintDialog(
+      context,
+      title: 'File Share Guest Upload QR',
+      loadPdfBytes: () => buildGuestQrPrintPdf(link),
+    );
+    return;
+  }
+  final pdf = await buildGuestQrPrintPdf(link);
   await Printing.layoutPdf(
-    name:'File Share Guest Upload QR',
-    onLayout:(format)async=>pdf,
+    name: 'File Share Guest Upload QR',
+    onLayout: (format) async => pdf,
   );
 }
