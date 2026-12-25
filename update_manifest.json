@@ -1,35 +1,35 @@
 {
   "android": {
-    "build": 683,
+    "build": 685,
     "notes": "Production signed Android ARM64 APK; approve OS installation.",
-    "sha256": "c3bddf16119feabbfcadf69059c6f9d027ba9e20c385431c15eae7063aefbacb",
-    "size": 118133100,
-    "url": "https://github.com/syncstudiolan/Fileshare/releases/download/fileshare-v0.1.0-build-683/FileShare-Android-ARM64-Release.apk",
+    "sha256": "ceaa06ade10d50814f6174c6021a68ef20a050609426b6359c13cc98e1c98c68",
+    "size": 118134989,
+    "url": "https://github.com/syncstudiolan/Fileshare/releases/download/fileshare-v0.1.0-build-685/FileShare-Android-ARM64-Release.apk",
     "version": "0.1.0"
   },
   "ios": {
-    "build": 683,
+    "build": 685,
     "notes": "Unsigned iOS IPA; sign externally with compatible original identity before installation.",
-    "sha256": "a201c4996f1da5184556e884b4f6bb937590c7d60eb9608060fd25c1f9531ada",
-    "size": 21479828,
-    "url": "https://github.com/syncstudiolan/Fileshare/releases/download/fileshare-v0.1.0-build-683/FileShare-iOS-UNSIGNED.ipa",
+    "sha256": "dd4082f4202fc6da7cf8a60b35e5c36188814f42750cfc625fcca2dd5bade4a1",
+    "size": 21486015,
+    "url": "https://github.com/syncstudiolan/Fileshare/releases/download/fileshare-v0.1.0-build-685/FileShare-iOS-UNSIGNED.ipa",
     "version": "0.1.0"
   },
   "macos": {
-    "build": 683,
+    "build": 685,
     "notes": "Apple Silicon DMG; replace the app in Applications using Finder.",
-    "sha256": "ef7ee6d9ba868124630db8d66fdcdd0a240cb9fa2d113e8f6b4e190733435b28",
-    "size": 56387378,
-    "url": "https://github.com/syncstudiolan/Fileshare/releases/download/fileshare-v0.1.0-build-683/FileShare-macOS-AppleSilicon.dmg",
+    "sha256": "96cc12958c4b3f1eca27aae3ce0002206453516afabc04a92b6030636465379f",
+    "size": 56401784,
+    "url": "https://github.com/syncstudiolan/Fileshare/releases/download/fileshare-v0.1.0-build-685/FileShare-macOS-AppleSilicon.dmg",
     "version": "0.1.0"
   },
   "schema": 1,
   "windows": {
-    "build": 683,
+    "build": 685,
     "notes": "Windows x64 Setup installer; approve UAC.",
-    "sha256": "9db107fb6414cac4599a0fab30e888fc2754655e0f1d4e072560a5ce50dd0a80",
-    "size": 44801061,
-    "url": "https://github.com/syncstudiolan/Fileshare/releases/download/fileshare-v0.1.0-build-683/FileShare-Windows-Setup.exe",
+    "sha256": "575c8b53c74325dec25bd1f7ad91ae7585cff5f0d4008c78666693b905a45713",
+    "size": 44812277,
+    "url": "https://github.com/syncstudiolan/Fileshare/releases/download/fileshare-v0.1.0-build-685/FileShare-Windows-Setup.exe",
     "version": "0.1.0"
   }
 }
