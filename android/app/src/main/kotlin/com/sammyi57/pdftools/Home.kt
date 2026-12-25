@@ -109,7 +109,7 @@ fun Home() {
     if (!searching) {
       val recentScans = remember(Store.version) { listDocs() }
       if (recentScans.isNotEmpty()) {
-        GroupLabel("Resume scans · ${recentScans.size}", "Clear all") {
+        GroupLabel("Resume scans · ${recentScans.size}", "Clear all", onAction = {
           recentConfirm = Triple(
             "Clear all scans?",
             "All ${recentScans.size} saved scan drafts will be removed.",
@@ -117,7 +117,7 @@ fun Home() {
             recentScans.forEach { deleteDoc(it.id) }
             Store.refreshOnly()
           }
-        }
+        })
         Group {
           recentScans.take(12).forEachIndexed { i, d ->
             ListRow(d.name, first = i == 0, lead = { Icon(I.fileDocumentEditOutline) },
@@ -138,14 +138,14 @@ fun Home() {
       }
       val editSessions = Drafts.history
       if (editSessions.isNotEmpty()) {
-        GroupLabel("Continue PDF editing · ${editSessions.size}", "Clear all") {
+        GroupLabel("Continue PDF editing · ${editSessions.size}", "Clear all", onAction = {
           recentConfirm = Triple(
             "Clear all editing drafts?",
             "All ${editSessions.size} PDF editing drafts will be removed.",
           ) {
             editSessions.toList().forEach { Drafts.discard(it) }
           }
-        }
+        })
         Group {
           editSessions.take(15).forEachIndexed { i, draft ->
             ListRow(
