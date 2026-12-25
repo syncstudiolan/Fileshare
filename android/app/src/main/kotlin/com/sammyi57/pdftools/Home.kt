@@ -109,18 +109,43 @@ fun Home() {
     if (!searching) {
       val recentScans = remember(Store.version) { listDocs() }
       if (recentScans.isNotEmpty()) {
-        GroupLabel("Resume scans · ${recentScans.size}")
+        GroupLabel("Resume scans · ${recentScans.size}", "Clear all") {
+          recentConfirm = Triple(
+            "Clear all scans?",
+            "All ${recentScans.size} saved scan drafts will be removed.",
+          ) {
+            recentScans.forEach { deleteDoc(it.id) }
+            Store.refreshOnly()
+          }
+        }
         Group {
           recentScans.take(12).forEachIndexed { i, d ->
             ListRow(d.name, first = i == 0, lead = { Icon(I.fileDocumentEditOutline) },
               subtitle = "${plural(d.pages.size, "page")} · ${if (d.isDirty()) "Auto-saved draft" else "Saved PDF"}",
-              onClick = { nav.scan(d.id) })
+              onClick = { nav.scan(d.id) }) {
+              IconBtn(I.deleteOutline, 18.dp, c.sub, "Delete scan") {
+                recentConfirm = Triple(
+                  "Delete this scan?",
+                  "\"${d.name}\" will be removed from Resume scans.",
+                ) {
+                  deleteDoc(d.id)
+                  Store.refreshOnly()
+                }
+              }
+            }
           }
         }
       }
       val editSessions = Drafts.history
       if (editSessions.isNotEmpty()) {
-        GroupLabel("Continue PDF editing · ${editSessions.size}")
+        GroupLabel("Continue PDF editing · ${editSessions.size}", "Clear all") {
+          recentConfirm = Triple(
+            "Clear all editing drafts?",
+            "All ${editSessions.size} PDF editing drafts will be removed.",
+          ) {
+            editSessions.toList().forEach { Drafts.discard(it) }
+          }
+        }
         Group {
           editSessions.take(15).forEachIndexed { i, draft ->
             ListRow(
@@ -132,7 +157,11 @@ fun Home() {
                 Drafts.resume(draft)
                 nav.tool(draft.tool, resume = true)
               },
-            )
+            ) {
+              IconBtn(I.deleteOutline, 18.dp, c.sub, "Delete draft") {
+                Drafts.discard(draft)
+              }
+            }
           }
         }
       }

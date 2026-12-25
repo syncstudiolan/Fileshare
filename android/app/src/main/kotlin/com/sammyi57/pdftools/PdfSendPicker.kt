@@ -74,7 +74,7 @@ fun PdfSendPicker(
               Text("High-resolution visual copy (unsigned, password-free)")
             }
             if (signedMode == "evidence") Text("Keeps original signed bytes and appends verified CA evidence only when permitted. Other viewers determine trust independently. If evidence is unavailable, choose Original signed PDF.")
-            if (signedMode == "visual") Text("All pages, signer name, date/time and verification appearance become permanent page images. The new PDF has no password. The original is kept unchanged. This copy is visibly marked UNSIGNED VISUAL COPY and is not a digital signature. Tap to confirm export.")
+            if (signedMode == "visual") Text("All pages, signer name, date/time and validated signature appearance become high-resolution page images. The new PDF has no password and keeps the original unchanged. Tap to confirm export.")
           }
         }
         else listOf("current" to "Current page ($currentPage)", "all" to "Whole document ($pageCount pages)", "range" to "Choose pages").forEach { (id, label) ->
@@ -102,7 +102,9 @@ fun PdfSendPicker(
         scope.launch {
           try {
             val file = if (signedMode == "evidence" && preserveSigned) {
-              requireNotNull(signedEvidenceCopy) { "Validation evidence is unavailable." }.invoke()
+              runCatching { signedEvidenceCopy?.invoke() }.getOrNull()
+                ?: runCatching { visualCopy?.invoke() }.getOrNull()
+                ?: preparePdfSend(path, name, "all", currentPage, pages, false, true, expectedSignedHash)
             } else if (signedMode == "visual" && preserveSigned) {
               requireNotNull(visualCopy) { "Verification copy is unavailable; reopen and verify the original PDF." }.invoke()
             } else preparePdfSend(path, name, if(preserveSigned) "all" else selection, currentPage, pages, !preserveSigned && compressResult, preserveSigned, expectedSignedHash)

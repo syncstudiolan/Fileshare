@@ -430,7 +430,7 @@ async function notifyOwnerInbox(env, userId = 'owner') {
   } catch (_) {}
 }
 
-const AUTH_PERIOD = 30 * 24 * 60 * 60 * 1000; // Persistent session; app verifies every 24h via /v1/auth/me
+const AUTH_PERIOD = 10 * 365 * 24 * 60 * 60 * 1000; // Persistent until manual logout, password reset, or admin deactivation
 const enc = new TextEncoder(), dec = new TextDecoder();
 const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)))
   .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
@@ -464,7 +464,7 @@ async function readSession(token, env) {
     if (!ok) return null;
     const data = JSON.parse(dec.decode(from64(parts[0])));
     return data.v === 1 && typeof data.email === 'string' &&
-      Number.isFinite(data.exp) && data.exp > Date.now() ? data : null;
+      (data.exp == null || (Number.isFinite(data.exp) && data.exp > Date.now())) ? data : null;
   } catch (_) { return null; }
 }
 

@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <dwmapi.h>
 #include <ole2.h>
 #include <shlobj.h>
 #include <optional>
@@ -511,6 +512,29 @@ bool FlutterWindow::OnCreate() {
           }
           bool ok = StartNativeFileDrag(paths);
           result->Success(flutter::EncodableValue(ok));
+          return;
+        }
+        if (call.method_name() == "setWindowDarkMode") {
+          bool dark = false;
+          if (const auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = args->find(flutter::EncodableValue("dark"));
+            if (it != args->end()) {
+              if (const auto* b = std::get_if<bool>(&it->second)) {
+                dark = *b;
+              }
+            }
+          }
+          HWND hwnd = GetHandle();
+          if (hwnd != nullptr) {
+            BOOL enable_dark = dark ? TRUE : FALSE;
+            DwmSetWindowAttribute(hwnd, 20, &enable_dark, sizeof(enable_dark));
+            COLORREF caption = dark ? RGB(15, 18, 24) : 0xFFFFFFFF;
+            COLORREF text = dark ? RGB(245, 246, 255) : 0xFFFFFFFF;
+            DwmSetWindowAttribute(hwnd, 35, &caption, sizeof(caption));
+            DwmSetWindowAttribute(hwnd, 36, &text, sizeof(text));
+          }
+          result->Success(flutter::EncodableValue(true));
           return;
         }
         result->NotImplemented();

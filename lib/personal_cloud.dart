@@ -219,6 +219,14 @@ class PersonalCloud extends ChangeNotifier {
   String get licensePlan => _licensePlan;
   int get licensePrice => _licensePrice;
   int? get licenseExpiresAt => _licenseExpiresAt;
+  int? get remainingLicenseDays {
+    if (!signedIn || isMasterAdmin || _licenseExpiresAt == null) return null;
+    final diffMs = _licenseExpiresAt! - DateTime.now().millisecondsSinceEpoch;
+    if (diffMs <= 0) return 0;
+    return (diffMs / Duration.millisecondsPerDay).ceil();
+  }
+  bool get licenseExpiringSoon =>
+      remainingLicenseDays != null && remainingLicenseDays! <= 5;
   int get dailyQuotaBytes => _dailyQuotaBytes;
   int get qrUsedBytes => _qrUsedBytes;
   int get transferUsedBytes => _transferUsedBytes;
@@ -267,7 +275,7 @@ class PersonalCloud extends ChangeNotifier {
           if (decoded is Map<String, dynamic>) _applyUserMap(decoded);
         } catch (_) {}
       }
-      if(_sessionExpiry <= DateTime.now().millisecondsSinceEpoch){
+      if(_loggedOut){
         _sessionToken=null;
         await _secrets.delete(key:'personal_auth_session');
       }
@@ -508,9 +516,8 @@ class PersonalCloud extends ChangeNotifier {
       notifyListeners();
     } catch (e) {
       final msg = e.toString();
-      if (msg.contains('expired') || msg.contains('deactivated') ||
-          msg.contains('deleted') || msg.contains('denied') ||
-          msg.contains('Session expired')) {
+      if (msg.contains('License expired') || msg.contains('deactivated') ||
+          msg.contains('deleted') || msg.contains('Access denied')) {
         await signOutLocal();
         error = msg.replaceFirst('Bad state: ', '');
         notifyListeners();

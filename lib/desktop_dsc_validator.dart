@@ -166,8 +166,19 @@ class DesktopDscSignature {
       (digest ?? '').toUpperCase().contains('SHA1') ||
       (digest ?? '').toUpperCase().contains('SHA-1');
 
-  String get displaySigner =>
-      (signer != null && signer!.trim().isNotEmpty) ? signer!.trim() : field;
+  String get displaySigner {
+    final raw = (signer != null && signer!.trim().isNotEmpty)
+        ? signer!.trim()
+        : field;
+    final cnMatch =
+        RegExp(r'(?:^|[,;/\s])CN\s*=\s*([^,;/]+)', caseSensitive: false)
+            .firstMatch(raw);
+    if (cnMatch != null) {
+      final cn = cnMatch.group(1)?.trim() ?? '';
+      if (cn.isNotEmpty) return cn;
+    }
+    return raw;
+  }
 
   String get verdictTitle {
     if (status == 'invalid' || modification == 'disallowed') {
@@ -590,24 +601,7 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
     String password,
   ) async {
     final rasterized = <_RasterizedPage>[];
-    if (password.isEmpty) {
-      try {
-        var count = 0;
-        await for (final page in Printing.raster(bytes, dpi: 130)) {
-          final png = await page.toPng();
-          rasterized.add(_RasterizedPage(
-            pngBytes: png,
-            widthPx: page.width,
-            heightPx: page.height,
-            widthPt: page.width * 72.0 / 130.0,
-            heightPt: page.height * 72.0 / 130.0,
-          ));
-          count++;
-          if (count >= 50) break;
-        }
-      } catch (_) {}
-    }
-    if (rasterized.isEmpty && Platform.isWindows) {
+    if (Platform.isWindows) {
       try {
         final rawPages = await const MethodChannel('file_share.drag_out')
             .invokeMethod<List<dynamic>>('renderPdfPages', {
@@ -634,6 +628,23 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
               }
             }
           }
+        }
+      } catch (_) {}
+    }
+    if (rasterized.isEmpty && password.isEmpty) {
+      try {
+        var count = 0;
+        await for (final page in Printing.raster(bytes, dpi: 150)) {
+          final png = await page.toPng();
+          rasterized.add(_RasterizedPage(
+            pngBytes: png,
+            widthPx: page.width,
+            heightPx: page.height,
+            widthPt: page.width * 72.0 / 150.0,
+            heightPt: page.height * 72.0 / 150.0,
+          ));
+          count++;
+          if (count >= 50) break;
         }
       } catch (_) {}
     }
@@ -735,31 +746,38 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
       final right = (xMax * sx).round();
       final top = ((pg.heightPt - yMax) * sy).round();
       final bottom = ((pg.heightPt - yMin) * sy).round();
-      final rs = <int>[], gs = <int>[], bs = <int>[];
+      final samples = <({int r, int g, int b, double lum})>[];
       void sampleAt(int px, int py) {
         final cx = px.clamp(0, decoded!.w - 1);
         final cy = py.clamp(0, decoded.h - 1);
         final offset = (cy * decoded.w + cx) * 4;
         if (offset + 2 >= decoded.rgba.lengthInBytes) return;
-        rs.add(decoded.rgba.getUint8(offset));
-        gs.add(decoded.rgba.getUint8(offset + 1));
-        bs.add(decoded.rgba.getUint8(offset + 2));
+        final r8 = decoded.rgba.getUint8(offset);
+        final g8 = decoded.rgba.getUint8(offset + 1);
+        final b8 = decoded.rgba.getUint8(offset + 2);
+        final lum = 0.299 * r8 + 0.587 * g8 + 0.114 * b8;
+        samples.add((r: r8, g: g8, b: b8, lum: lum));
       }
-      // Sample just outside all 4 edges of the signature box to match the page color.
-      for (var k = 1; k <= 5; k++) {
-        final t = k / 6.0;
-        final x = (left + (right - left) * t).round();
-        final y = (top + (bottom - top) * t).round();
-        sampleAt(x, top - 3);
-        sampleAt(x, bottom + 3);
-        sampleAt(left - 3, y);
-        sampleAt(right + 3, y);
+      // Sample further outside the box edges so a dark border line around the
+      // signature box never turns the sampled background black.
+      for (final pad in const [8, 14]) {
+        for (var k = 1; k <= 5; k++) {
+          final t = k / 6.0;
+          final x = (left + (right - left) * t).round();
+          final y = (top + (bottom - top) * t).round();
+          sampleAt(x, top - pad);
+          sampleAt(x, bottom + pad);
+          sampleAt(left - pad, y);
+          sampleAt(right + pad, y);
+        }
       }
-      if (rs.isNotEmpty) {
-        rs.sort();
-        gs.sort();
-        bs.sort();
-        final mid = rs.length ~/ 2;
+      if (samples.isNotEmpty) {
+        final light = samples.where((p) => p.lum >= 140).toList();
+        final pool = light.isNotEmpty ? light : samples;
+        final rs = pool.map((p) => p.r).toList()..sort();
+        final gs = pool.map((p) => p.g).toList()..sort();
+        final bs = pool.map((p) => p.b).toList()..sort();
+        final mid = pool.length ~/ 2;
         result[s] = Color.fromARGB(255, rs[mid], gs[mid], bs[mid]);
       }
     }
@@ -985,20 +1003,30 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
                     color: pw_pdf.PdfColor.fromInt(textHex),
                   ),
                 ),
-                pw.Text('Digitally signed by',
+                pw.Text('Digitally Signed.',
                     style: pw.TextStyle(
                         fontSize: 7.5,
                         color: pw_pdf.PdfColor.fromInt(textHex))),
                 pw.Text(
-                  s.displaySigner,
+                  'Name: ${s.displaySigner}',
                   maxLines: 2,
                   style: pw.TextStyle(
-                      fontSize: 8.5,
+                      fontSize: 8.0,
                       fontWeight: pw.FontWeight.bold,
                       color: pw_pdf.PdfColor.fromInt(textHex)),
                 ),
-                if (s.date != null)
+                if (s.date != null && s.date!.trim().isNotEmpty)
                   pw.Text('Date: ${s.date}',
+                      style: pw.TextStyle(
+                          fontSize: 7,
+                          color: pw_pdf.PdfColor.fromInt(textHex))),
+                if (s.reason != null && s.reason!.trim().isNotEmpty)
+                  pw.Text('Reason: ${s.reason}',
+                      style: pw.TextStyle(
+                          fontSize: 7,
+                          color: pw_pdf.PdfColor.fromInt(textHex))),
+                if (s.location != null && s.location!.trim().isNotEmpty)
+                  pw.Text('Location: ${s.location}',
                       style: pw.TextStyle(
                           fontSize: 7,
                           color: pw_pdf.PdfColor.fromInt(textHex))),
@@ -1381,25 +1409,35 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
                 ),
               ),
               Text(
-                'Digitally signed by',
+                'Digitally Signed.',
                 style: TextStyle(color: inkColor, fontSize: 9.5),
               ),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 195),
                 child: Text(
-                  sig.displaySigner,
+                  'Name: ${sig.displaySigner}',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: inkColor,
                     fontWeight: FontWeight.w700,
-                    fontSize: 10.5,
+                    fontSize: 10.0,
                   ),
                 ),
               ),
-              if (sig.date != null)
+              if (sig.date != null && sig.date!.trim().isNotEmpty)
                 Text(
                   'Date: ${sig.date}',
+                  style: TextStyle(color: inkColor, fontSize: 9),
+                ),
+              if (sig.reason != null && sig.reason!.trim().isNotEmpty)
+                Text(
+                  'Reason: ${sig.reason}',
+                  style: TextStyle(color: inkColor, fontSize: 9),
+                ),
+              if (sig.location != null && sig.location!.trim().isNotEmpty)
+                Text(
+                  'Location: ${sig.location}',
                   style: TextStyle(color: inkColor, fontSize: 9),
                 ),
             ],

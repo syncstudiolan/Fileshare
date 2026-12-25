@@ -26,6 +26,7 @@ import android.content.ContentValues
 import android.os.Environment
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.RenderMode
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -478,6 +479,8 @@ class MainActivity : FlutterActivity() {
 
     override fun shouldDestroyEngineWithHost(): Boolean = false
 
+    override fun getRenderMode(): RenderMode = RenderMode.texture
+
     /** Android Open With / Share-to-PDF: immediately open PDF Pro viewer,
      * never queue an unrequested transfer. Content URIs must be copied under
      * the app's own storage while Android's temporary read grant is active.
@@ -562,6 +565,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        flutterEngine?.lifecycleChannel?.appIsResumed()
         (application as FileShareApplication).notifySharedToUi()
     }
 }

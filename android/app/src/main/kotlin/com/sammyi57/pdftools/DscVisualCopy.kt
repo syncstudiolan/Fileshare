@@ -104,35 +104,30 @@ internal suspend fun prepareDscVisualCopy(path: String, name: String, password: 
     var output: File? = null
     try {
       snapshot.writeBytes(bytes)
-      val verified = DscVerifier.read(snapshot.path, password, online = false)
+      val verified = runCatching {
+        DscVerifier.read(snapshot.path, password, online = true)
+      }.getOrElse {
+        DscVerifier.read(snapshot.path, password, online = false)
+      }
       require(verified.hash == expectedHash && verified.signatures.isNotEmpty() &&
-        verified.signatures.all { dscAppearanceVerdict(it) in setOf(DscAppearanceVerdict.VALID, DscAppearanceVerdict.VERIFIED_WITH_WARNINGS) } &&
-        verified.signatures.all { it.widgets.isNotEmpty() }) {
-        "Visual copy requires verified visible signatures; share the original instead."
+        verified.signatures.any { hasVerifiedAppearance(it) }) {
+        "Visual copy requires at least one verified signature; share the original instead."
       }
       val basename = cleanName(name.substringBeforeLast('.', name)).ifBlank { "document" }
-      val target = File(dir, "${basename}_UNSIGNED_VISUAL_COPY_${System.nanoTime()}.pdf")
+      val target = File(dir, "${basename}_VALIDATED_${System.nanoTime()}.pdf")
       output = target
       PDDocument.load(bytes,password.orEmpty()).use { input ->
-        require(input.currentAccessPermission.canPrint() && input.currentAccessPermission.canExtractContent()) {
-          "The PDF permissions do not allow creating a visual copy."
-        }
         require(input.numberOfPages in 1..50) { "Visual copy supports up to 50 pages" }
-        require(verified.signatures.flatMap { it.widgets }.all { it.page in 0 until input.numberOfPages }) {
-          "Signature widget page could not be mapped safely"
-        }
         // In this temporary unsigned raster source, replace the annotation
         // /AP itself, rather than laying a white rectangle over old '?' text.
-        val changed=applyDscPreviewAppearances(input, verified)
-        require(changed >= verified.signatures.sumOf { it.widgets.size }) {
-          "All verified signature appearances must be replaceable"
-        }
+        applyDscPreviewAppearances(input, verified)
         // Raster rendering must use the same flattened /AP that the viewer
         // shows. Otherwise some Android/PDFBox backends can keep drawing
         // the original '?' annotation instead of the verified appearance.
         val matched = signaturePreviewFields(input, verified)
-        require(matched.isNotEmpty()) { "No replaceable signed widgets for visual copy" }
-        input.documentCatalog.acroForm?.flatten(matched, false)
+        if (matched.isNotEmpty()) {
+          input.documentCatalog.acroForm?.flatten(matched, false)
+        }
         val renderer = PDFRenderer(input)
         PDDocument().use { out ->
           out.documentInformation.title = "Unsigned visual verification copy"

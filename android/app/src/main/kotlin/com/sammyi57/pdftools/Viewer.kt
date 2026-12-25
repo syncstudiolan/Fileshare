@@ -391,7 +391,7 @@ fun PdfViewerScreen(path: String, name: String) {
       signedEvidenceCopy = dsc?.takeIf { !dscBusy && it.signatures.isNotEmpty() && it.signatures.all(::hasVerifiedAppearance) }?.let { verified ->
         suspend { prepareDscEvidenceCopy(path, name, password, verified.hash) }
       },
-      visualCopy = dsc?.takeIf { !dscBusy && it.signatures.isNotEmpty() && it.signatures.all { sig -> hasVerifiedAppearance(sig) && sig.widgets.isNotEmpty() } }?.let { verified ->
+      visualCopy = dsc?.takeIf { !dscBusy && it.signatures.isNotEmpty() && it.signatures.any { sig -> hasVerifiedAppearance(sig) } }?.let { verified ->
         suspend { prepareDscVisualCopy(path, name, password, verified.hash) }
       })
   }

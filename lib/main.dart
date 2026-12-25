@@ -51,12 +51,313 @@ import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+final ValueNotifier<Color?> dashboardBgColorNotifier = ValueNotifier<Color?>(null);
+
+Future<void> _openDashboardColorPicker(BuildContext context) async {
+  final current = dashboardBgColorNotifier.value ?? const Color(0xFFEAF4FC);
+  var r = (current.r * 255.0).round().clamp(0, 255);
+  var g = (current.g * 255.0).round().clamp(0, 255);
+  var b = (current.b * 255.0).round().clamp(0, 255);
+  var useDefault = dashboardBgColorNotifier.value == null;
+
+  const presets = <({String name, Color? color})>[
+    (name: 'Default', color: null),
+    (name: 'White', color: Color(0xFFF7FAFD)),
+    (name: 'Gray', color: Color(0xFFE6EBF2)),
+    (name: 'Blue', color: Color(0xFFD6ECFC)),
+    (name: 'Green', color: Color(0xFFDDF3E8)),
+    (name: 'Cream', color: Color(0xFFF6EFE6)),
+    (name: 'Slate', color: Color(0xFF1A2230)),
+    (name: 'Dark', color: Color(0xFF0A0D12)),
+  ];
+
+  bool tooCloseToCards(Color c) {
+    double dist(Color a, Color b) {
+      final dr = a.r - b.r;
+      final dg = a.g - b.g;
+      final db = a.b - b.b;
+      return dr * dr + dg * dg + db * db;
+    }
+    return dist(c, const Color(0xFF165B3C)) < 0.018 ||
+        dist(c, const Color(0xFF9DD7FF)) < 0.014;
+  }
+
+  final saved = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDialog) {
+        final previewColor = useDefault
+            ? (FileTheme.dark(ctx)
+                ? const Color(0xFF05070A)
+                : const Color(0xFFEAF4FC))
+            : Color.fromARGB(255, r, g, b);
+        final lowContrast = !useDefault && tooCloseToCards(previewColor);
+        final previewDark =
+            (0.299 * r + 0.587 * g + 0.114 * b) < 125 && !useDefault;
+
+        return AlertDialog(
+          title: const Text('Dashboard Background Color'),
+          content: SizedBox(
+            width: 390,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Applies only to this device (not synced to other linked devices).',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: previewColor,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: FileTheme.violet.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 7),
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(
+                                colors: [Color(0xFF267A50), Color(0xFF165B3C)],
+                              ),
+                              borderRadius: BorderRadius.circular(14),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x33000000),
+                                  blurRadius: 6,
+                                  offset: Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: const Text(
+                              'Received Card',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 7),
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                colors: previewDark
+                                    ? const [
+                                        Color(0xFF14517F),
+                                        Color(0xFF0E3B5E),
+                                      ]
+                                    : const [
+                                        Color(0xFFC2E7FF),
+                                        Color(0xFF9DD7FF),
+                                      ],
+                              ),
+                              borderRadius: BorderRadius.circular(14),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x33000000),
+                                  blurRadius: 6,
+                                  offset: Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Text(
+                              'Sent Card',
+                              style: TextStyle(
+                                color: previewDark
+                                    ? Colors.white
+                                    : const Color(0xFF17263A),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (lowContrast) ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Note: This shade is close to card colors. Choose a slightly lighter or darker shade for best card visibility.',
+                      style: TextStyle(
+                        color: Colors.orangeAccent,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Presets',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final p in presets)
+                        InkWell(
+                          borderRadius: BorderRadius.circular(20),
+                          onTap: () {
+                            setDialog(() {
+                              if (p.color == null) {
+                                useDefault = true;
+                              } else {
+                                useDefault = false;
+                                r = (p.color!.r * 255.0).round();
+                                g = (p.color!.g * 255.0).round();
+                                b = (p.color!.b * 255.0).round();
+                              }
+                            });
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: p.color ?? FileTheme.surface(ctx),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: FileTheme.violet.withValues(alpha: 0.5),
+                              ),
+                            ),
+                            child: Text(
+                              p.name,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: p.color == null
+                                    ? FileTheme.foreground(ctx)
+                                    : ((0.299 * (p.color!.r * 255) +
+                                                0.587 * (p.color!.g * 255) +
+                                                0.114 * (p.color!.b * 255)) <
+                                            130
+                                        ? Colors.white
+                                        : const Color(0xFF17263A)),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'RGB Picker (${useDefault ? 'Default' : '#${previewColor.toARGB32().toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}'})',
+                    style: const TextStyle(
+                        fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                  Row(
+                    children: [
+                      const SizedBox(width: 18, child: Text('R')),
+                      Expanded(
+                        child: Slider(
+                          value: r.toDouble(),
+                          min: 0,
+                          max: 255,
+                          activeColor: Colors.redAccent,
+                          onChanged: (v) => setDialog(() {
+                            useDefault = false;
+                            r = v.round();
+                          }),
+                        ),
+                      ),
+                      SizedBox(width: 32, child: Text('$r')),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const SizedBox(width: 18, child: Text('G')),
+                      Expanded(
+                        child: Slider(
+                          value: g.toDouble(),
+                          min: 0,
+                          max: 255,
+                          activeColor: Colors.green,
+                          onChanged: (v) => setDialog(() {
+                            useDefault = false;
+                            g = v.round();
+                          }),
+                        ),
+                      ),
+                      SizedBox(width: 32, child: Text('$g')),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const SizedBox(width: 18, child: Text('B')),
+                      Expanded(
+                        child: Slider(
+                          value: b.toDouble(),
+                          min: 0,
+                          max: 255,
+                          activeColor: Colors.blueAccent,
+                          onChanged: (v) => setDialog(() {
+                            useDefault = false;
+                            b = v.round();
+                          }),
+                        ),
+                      ),
+                      SizedBox(width: 32, child: Text('$b')),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Apply'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  if (saved == true) {
+    final prefs = SharedPreferencesAsync();
+    if (useDefault) {
+      dashboardBgColorNotifier.value = null;
+      await prefs.remove('dashboard_bg_color');
+    } else {
+      final color = Color.fromARGB(255, r, g, b);
+      dashboardBgColorNotifier.value = color;
+      await prefs.setInt('dashboard_bg_color', color.toARGB32());
+    }
+  }
+}
+
 // Phase 1: native-feeling UI shell only. Authentication and transfer engines are
 // intentionally NOT simulated. No network polling or cloud API calls occur.
 Future<void> main([List<String> args = const []]) async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = SharedPreferencesAsync();
   final mode = await prefs.getString('appearance');
+  final savedDashColor = await prefs.getInt('dashboard_bg_color');
+  dashboardBgColorNotifier.value =
+      savedDashColor != null ? Color(savedDashColor) : null;
   final previousOffline = await prefs.getBool('offline_start') ?? false;
   await TransferDownloads.instance.init();
   // No network call: restore the per-device preference before the first Send.
@@ -241,6 +542,14 @@ class WindowsBackground with WindowListener, desktop_tray.TrayListener {
             ? Brightness.light
             : WidgetsBinding.instance.platformDispatcher.platformBrightness;
     await windowManager.setBrightness(nativeBrightness);
+    if (Platform.isWindows) {
+      try {
+        await const MethodChannel('file_share.drag_out').invokeMethod<bool>(
+          'setWindowDarkMode',
+          {'dark': nativeBrightness == Brightness.dark},
+        );
+      } catch (_) {}
+    }
     // Window remains hidden on login; manual launch opens normally.
     if(launchHidden){
       await windowManager.hide();
@@ -494,6 +803,14 @@ class _FileShareAppState extends State<FileShareApp> with WidgetsBindingObserver
   @override void initState(){
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.enableBackends) {
+      final initialBrightness = _mode == ThemeMode.dark
+          ? Brightness.dark
+          : _mode == ThemeMode.light
+              ? Brightness.light
+              : WidgetsBinding.instance.platformDispatcher.platformBrightness;
+      _applyDesktopBrightness(initialBrightness);
+    }
     if(widget.enableBackends) {
       _updateCheckTimer=Timer.periodic(const Duration(minutes:45),(_)=>
         unawaited(FileShareUpdates.instance.check(startup:true)));
@@ -508,11 +825,23 @@ class _FileShareAppState extends State<FileShareApp> with WidgetsBindingObserver
   }
 
   @override
+  void _applyDesktopBrightness(Brightness brightness) {
+    if (!Platform.isWindows && !Platform.isMacOS) return;
+    unawaited(windowManager.setBrightness(brightness));
+    if (Platform.isWindows) {
+      unawaited(const MethodChannel('file_share.drag_out')
+          .invokeMethod<bool>('setWindowDarkMode', {'dark': brightness == Brightness.dark})
+          .catchError((Object _) => false));
+    }
+  }
+
+  @override
   void didChangePlatformBrightness() {
     super.didChangePlatformBrightness();
-    if (_mode == ThemeMode.system && (Platform.isWindows || Platform.isMacOS)) {
-      unawaited(windowManager.setBrightness(
-        WidgetsBinding.instance.platformDispatcher.platformBrightness));
+    if (_mode == ThemeMode.system) {
+      _applyDesktopBrightness(
+        WidgetsBinding.instance.platformDispatcher.platformBrightness,
+      );
     }
   }
 
@@ -537,14 +866,12 @@ class _FileShareAppState extends State<FileShareApp> with WidgetsBindingObserver
   void _setMode(ThemeMode value) {
     setState(() => _mode = value);
     SharedPreferencesAsync().setString('appearance', value.name);
-    if (Platform.isWindows || Platform.isMacOS) {
-      final brightness = value == ThemeMode.dark
-          ? Brightness.dark
-          : value == ThemeMode.light
-              ? Brightness.light
-              : WidgetsBinding.instance.platformDispatcher.platformBrightness;
-      unawaited(windowManager.setBrightness(brightness));
-    }
+    final brightness = value == ThemeMode.dark
+        ? Brightness.dark
+        : value == ThemeMode.light
+            ? Brightness.light
+            : WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    _applyDesktopBrightness(brightness);
   }
 
   @override
@@ -599,22 +926,39 @@ class FileTheme {
             : const [Color(0xFFEAF3FB), Color(0xFFDCEBF8), Color(0xFFCFE3F3)],
       );
 
-  static Gradient dashboardBackground(BuildContext context) => LinearGradient(
-    begin:Alignment.topCenter,end:Alignment.bottomCenter,
-    colors:dark(context)
-      ?const [Color(0xFF000000),Color(0xFF05070A),Color(0xFF000000)]
-      :const [Color(0xFFEAF4FC),Color(0xFFDCECF9),Color(0xFFCFE4F4)],
-  );
+  static Gradient dashboardBackground(BuildContext context, {Color? custom}) {
+    if (custom != null) {
+      return LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          custom,
+          Color.lerp(custom, Colors.black, 0.045) ?? custom,
+        ],
+      );
+    }
+    return LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: dark(context)
+          ? const [Color(0xFF000000), Color(0xFF05070A), Color(0xFF000000)]
+          : const [Color(0xFFEAF4FC), Color(0xFFDCECF9), Color(0xFFCFE4F4)],
+    );
+  }
 
   static ThemeData build(Brightness brightness) {
     final dark = brightness == Brightness.dark;
+    final scheme = ColorScheme.fromSeed(
+      seedColor: turquoise,
+      brightness: brightness,
+      surface: dark ? const Color(0xFF12161F) : null,
+    );
     return ThemeData(
       useMaterial3: true,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: turquoise,
-        brightness: brightness,
-      ),
+      colorScheme: scheme,
       scaffoldBackgroundColor: dark ? night : const Color(0xFFDFEDF8),
+      cardColor: dark ? const Color(0xFF141820) : null,
+      dividerColor: dark ? const Color(0xFF283040) : null,
       pageTransitionsTheme: const PageTransitionsTheme(builders:{
         TargetPlatform.android:FileSharePageTransitions(),
         TargetPlatform.iOS:FileSharePageTransitions(),
@@ -622,13 +966,64 @@ class FileTheme {
         TargetPlatform.macOS:FileSharePageTransitions(),
         TargetPlatform.linux:FileSharePageTransitions(),
       }),
-      appBarTheme: const AppBarTheme(backgroundColor: Colors.transparent),
+      appBarTheme: AppBarTheme(
+        backgroundColor: Colors.transparent,
+        foregroundColor: dark ? const Color(0xFFF5F6FF) : const Color(0xFF17263A),
+        iconTheme: IconThemeData(
+          color: dark ? const Color(0xFFF5F6FF) : const Color(0xFF17263A),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: dark ? const Color(0xFF141820) : null,
+        titleTextStyle: dark
+            ? const TextStyle(
+                color: Color(0xFFF5F6FF),
+                fontSize: 19,
+                fontWeight: FontWeight.w700,
+              )
+            : null,
+        contentTextStyle: dark
+            ? const TextStyle(color: Color(0xFFD2DAE8), fontSize: 14)
+            : null,
+      ),
+      listTileTheme: dark
+          ? const ListTileThemeData(
+              textColor: Color(0xFFF5F6FF),
+              subtitleTextStyle: TextStyle(color: Color(0xFFB8C1D0), fontSize: 13),
+              iconColor: Color(0xFF8BE5E8),
+            )
+          : null,
+      outlinedButtonTheme: dark
+          ? OutlinedButtonThemeData(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFFE6F4F7),
+                side: const BorderSide(color: Color(0xFF3A4960)),
+              ),
+            )
+          : null,
+      textButtonTheme: dark
+          ? TextButtonThemeData(
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFF7CE8EB),
+              ),
+            )
+          : null,
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: dark ? const Color(0xFF111318) : const Color(0xFFE5F1FB),
+        fillColor: dark ? const Color(0xFF161B24) : const Color(0xFFE5F1FB),
+        hintStyle: dark ? const TextStyle(color: Color(0xFF9AA5B8)) : null,
+        labelStyle: dark ? const TextStyle(color: Color(0xFFD2DAE8)) : null,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide.none,
+          borderSide: dark
+              ? const BorderSide(color: Color(0xFF2B3445))
+              : BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(18),
+          borderSide: dark
+              ? const BorderSide(color: Color(0xFF2B3445))
+              : BorderSide.none,
         ),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 18,
@@ -4281,6 +4676,10 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   void _navigate(String title) {
     final Widget screen;
     if (title == 'Cloud Setup') {
+      if (!PersonalCloud.instance.isMasterAdmin) {
+        _snack('Cloud Setup is available to Master Admin only.');
+        return;
+      }
       screen = CloudConnectPage(mode: widget.mode, onMode: widget.onMode);
     } else if (title == 'My QR') {
       screen = MyQrPage(mode: widget.mode, onMode: widget.onMode);
@@ -4385,6 +4784,53 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                   'Cloud signed out. Offline LAN stays available.');
               })
           : _nav('Login', Icons.login_rounded, pinned: pinned),
+      ),
+      AnimatedBuilder(
+        animation: PersonalCloud.instance,
+        builder: (_, __) {
+          final days = PersonalCloud.instance.remainingLicenseDays;
+          if (days == null || days > 5) return const SizedBox.shrink();
+          final msg = days == 0
+              ? 'License expired · Request renewal'
+              : 'Remaining: $days day${days == 1 ? '' : 's'} · Request license';
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () {
+                if (!pinned) Navigator.pop(context);
+                _navigate('Profile');
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFD32F2F).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: const Color(0xFFD32F2F).withValues(alpha: 0.65),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.warning_amber_rounded,
+                        color: Color(0xFFD32F2F), size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        msg,
+                        style: const TextStyle(
+                          color: Color(0xFFD32F2F),
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
       ),
     ]),
   );
@@ -5510,21 +5956,29 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
         },
         child: Stack(
           children: [
-            Container(
-              decoration: BoxDecoration(gradient: FileTheme.dashboardBackground(context)),
-              child: SafeArea(child: Row(children: [
-                if (desktop)
-                  (_desktopSidebarVisible ? _desktopSidebar() : _desktopRail()),
-                Expanded(child: desktop
-                  ? Navigator(
-                      key: _desktopNavigator,
-                      onGenerateRoute: (_) => MaterialPageRoute<void>(
-                        builder: (pageContext) => ListenableBuilder(
-                          listenable: _sidebarVisibleNotifier,
-                          builder: (context, _) => _dashboardColumn(context))),
-                    )
-                  : _dashboardColumn(context)),
-              ])),
+            ValueListenableBuilder<Color?>(
+              valueListenable: dashboardBgColorNotifier,
+              builder: (context, customDashBg, _) => Container(
+                decoration: BoxDecoration(
+                  gradient: FileTheme.dashboardBackground(
+                    context,
+                    custom: customDashBg,
+                  ),
+                ),
+                child: SafeArea(child: Row(children: [
+                  if (desktop)
+                    (_desktopSidebarVisible ? _desktopSidebar() : _desktopRail()),
+                  Expanded(child: desktop
+                    ? Navigator(
+                        key: _desktopNavigator,
+                        onGenerateRoute: (_) => MaterialPageRoute<void>(
+                          builder: (pageContext) => ListenableBuilder(
+                            listenable: _sidebarVisibleNotifier,
+                            builder: (context, _) => _dashboardColumn(context))),
+                      )
+                    : _dashboardColumn(context)),
+                ])),
+              ),
             ),
             if (_dragHovering)
               Positioned.fill(
@@ -5905,30 +6359,34 @@ class FeatureDesignPage extends StatelessWidget {
       Column(children: [
         ListenableBuilder(
           listenable: PersonalCloud.instance,
-          builder: (context, _) => _line(c, Icons.cloud_outlined,
-            'Personal Cloudflare',
-            PersonalCloud.instance.connected
-              ? 'Connected · Cloud transfer and Guest QR settings'
-              : PersonalCloud.instance.cloudSetupSaved
-                ? 'Saved setup · Sign in to reconnect'
-                : 'Not connected · Offline LAN remains available'),
+          builder: (context, _) => Column(children: [
+            _line(c, Icons.cloud_outlined,
+              'Personal Cloudflare',
+              PersonalCloud.instance.connected
+                ? 'Connected · Cloud transfer and Guest QR settings'
+                : PersonalCloud.instance.cloudSetupSaved
+                  ? 'Saved setup · Sign in to reconnect'
+                  : 'Not connected · Offline LAN remains available'),
+            if (PersonalCloud.instance.isMasterAdmin) ...[
+              const SizedBox(height: 8),
+              SizedBox(width: double.infinity,
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.cloud_sync_outlined),
+                  label: const Text('Open Cloud Setup'),
+                  onPressed: () => Navigator.of(c).push(fadePage(
+                    CloudConnectPage(mode: mode, onMode: onMode))),
+                )),
+              const SizedBox(height:10),
+              SizedBox(width:double.infinity,
+                child:OutlinedButton.icon(
+                  icon:const Icon(Icons.menu_book_outlined),
+                  label:const Text('Cloud Connect Guide · Beginner to Advanced'),
+                  onPressed:()=>Navigator.of(c).push(fadePage(
+                    CloudConnectGuidePage(mode:mode,onMode:onMode))),
+                )),
+            ],
+          ]),
         ),
-        const SizedBox(height: 8),
-        SizedBox(width: double.infinity,
-          child: FilledButton.icon(
-            icon: const Icon(Icons.cloud_sync_outlined),
-            label: const Text('Open Cloud Setup'),
-            onPressed: () => Navigator.of(c).push(fadePage(
-              CloudConnectPage(mode: mode, onMode: onMode))),
-          )),
-        const SizedBox(height:10),
-        SizedBox(width:double.infinity,
-          child:OutlinedButton.icon(
-            icon:const Icon(Icons.menu_book_outlined),
-            label:const Text('Cloud Connect Guide · Beginner to Advanced'),
-            onPressed:()=>Navigator.of(c).push(fadePage(
-              CloudConnectGuidePage(mode:mode,onMode:onMode))),
-          )),
         const SizedBox(height:10),
         SizedBox(width:double.infinity,
           child:FilledButton.icon(
@@ -6044,6 +6502,50 @@ class FeatureDesignPage extends StatelessWidget {
           AppearanceButton(mode: mode, onChange: onMode)),
         _line(c, Icons.animation_rounded, 'Animations',
           'GPU-rendered transitions, device-dependent refresh rate'),
+        ValueListenableBuilder<Color?>(
+          valueListenable: dashboardBgColorNotifier,
+          builder: (context, customBg, _) => ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(
+                color: customBg ?? FileTheme.surface(context),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: FileTheme.violet.withValues(alpha: 0.5),
+                  width: 1.5,
+                ),
+              ),
+              child: customBg == null
+                  ? const Icon(Icons.palette_outlined, size: 16)
+                  : null,
+            ),
+            title: const Text('Dashboard Background Color'),
+            subtitle: Text(
+              customBg == null
+                  ? 'Default theme · Device-only setting'
+                  : 'Custom RGB (#${customBg.toARGB32().toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}) · Device-only',
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (customBg != null)
+                  TextButton(
+                    onPressed: () async {
+                      dashboardBgColorNotifier.value = null;
+                      await SharedPreferencesAsync().remove('dashboard_bg_color');
+                    },
+                    child: const Text('Reset'),
+                  ),
+                FilledButton.tonal(
+                  onPressed: () => _openDashboardColorPicker(c),
+                  child: const Text('Customize'),
+                ),
+              ],
+            ),
+          ),
+        ),
       ]),
     ),
     const SizedBox(height: 14),
@@ -6084,14 +6586,18 @@ class FeatureDesignPage extends StatelessWidget {
               cloud.cloudSetupSaved
                 ?'Cloud setup saved · Sign in to connect'
                 :'Cloud not connected'),
-          if(isConnected && cloud.workerOrigin!=null)
+          if(isConnected && cloud.workerOrigin!=null && cloud.isMasterAdmin)
             _line(c,Icons.link_rounded,'Cloud Worker',
               cloud.workerOrigin!),
           if(signedIn) ...[
-            _line(c,Icons.verified_user_outlined,'License',
-              cloud.isMasterAdmin
+            Builder(builder: (_) {
+              final days = cloud.remainingLicenseDays;
+              final licenseDetail = cloud.isMasterAdmin
                   ? 'Master Admin (Unlimited)'
-                  : '${cloud.licensePlan.toUpperCase()} (₹${cloud.licensePrice})'),
+                  : '${cloud.licensePlan.toUpperCase()} (₹${cloud.licensePrice})'
+                    '${days == null ? ' · Lifetime' : (days == 0 ? ' · Expired' : ' · $days day${days == 1 ? '' : 's'} remaining')}';
+              return _line(c, Icons.verified_user_outlined, 'License', licenseDetail);
+            }),
             _line(c,Icons.data_usage_rounded,'24h Cloud Quota',
               cloud.isMasterAdmin
                   ? 'Unlimited'
