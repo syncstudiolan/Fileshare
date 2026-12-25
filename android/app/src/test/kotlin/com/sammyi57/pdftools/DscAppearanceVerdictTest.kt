@@ -80,10 +80,10 @@ class DscAppearanceVerdictTest {
     val modernFacts = dscAppearanceFacts(modern,"Another signer","","",
       DscAppearanceVerdict.VERIFIED_WITH_WARNINGS)
     assertEquals(false, modernFacts.any { it.contains("SHA-1") })
-    assertEquals("Signature integrity verified*",
+    assertEquals("Signature Validated",
       dscAppearanceLabel(DscAppearanceVerdict.VERIFIED_WITH_WARNINGS))
     assertEquals("Signature invalid",dscAppearanceLabel(DscAppearanceVerdict.INVALID))
-    assertEquals("Signature valid",dscAppearanceLabel(DscAppearanceVerdict.VALID))
+    assertEquals("Signature Validated",dscAppearanceLabel(DscAppearanceVerdict.VALID))
   }
 
   @Test fun signedFieldMatchAllowsOnlyTrailingZeroPaddingAndExactRanges() {
