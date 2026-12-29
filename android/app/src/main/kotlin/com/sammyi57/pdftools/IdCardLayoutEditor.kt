@@ -54,8 +54,13 @@ fun defaultEditorPlacements(page: ScanPage, pageW: Float = 595.28f,
   val k = min((pageW - 2f * margin) / aw, (pageH - 2f * margin) / ah)
   val w = (aw * k / pageW).coerceIn(0.08f, 1f)
   val h = (ah * k / pageH).coerceIn(0.045f, 1f)
-  return listOf(ScanPlacement(0, ((1f - w) / 2f).coerceIn(0f, 1f - w),
-    ((1f - h) / 2f).coerceIn(0f, 1f - h), w, h))
+  return listOf(ScanPlacement(
+    x = ((1f - w) / 2f).coerceIn(0f, 1f - w),
+    y = ((1f - h) / 2f).coerceIn(0f, 1f - h),
+    w = w,
+    h = h,
+    sourceIndex = 0,
+  ))
 }
 
 fun editCardPlacement(page: ScanPage, source: Int,
