@@ -134,7 +134,7 @@ internal suspend fun prepareDscVisualCopy(path: String, name: String, password: 
         }
         val flattened = File.createTempFile("dsc-flat-", ".pdf", dir)
         try {
-          input.isAllSecurityToBeRemoved = true
+          input.setAllSecurityToBeRemoved(true)
           input.save(flattened)
           val nativeRenderer = runCatching {
             val pfd = ParcelFileDescriptor.open(flattened, ParcelFileDescriptor.MODE_READ_ONLY)
