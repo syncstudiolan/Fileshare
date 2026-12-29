@@ -273,19 +273,29 @@ fun PdfViewerScreen(path: String, name: String) {
           IconBtn(I.arrowLeft, label = "Back") { nav.back() }
           Marquee(stem(name), Type.bold.copy(fontSize = Type.bold.fontSize * 1.1f), c.ink, Modifier.weight(1f).padding(horizontal = 4.dp))
           IconBtn(I.magnify, label = "Search", enabled = doc != null) { searching = true }
+          val canEditUnsigned = dscError.isEmpty() && (dsc == null || dsc?.signatures?.isEmpty() == true)
+          val canEditValidated = !showOriginalSignature && dsc?.signatures?.any(::hasVerifiedAppearance) == true
           IconBtn(I.fileDocumentEditOutline, label = "Edit PDF",
-            enabled = doc != null && !importingForEdit && !dscBusy && dscError.isEmpty() && dsc?.signatures?.isEmpty() == true) {
+            enabled = doc != null && !importingForEdit && !dscBusy && (canEditUnsigned || canEditValidated)) {
             // Open the SAME scanner Review screen as camera-created PDFs.
-            // Never route a card-imported PDF into the Organize tool.
+            // When validated signatures are present, bake the high-res
+            // validated visual copy first so crop/edit retains the signature.
             importingForEdit = true
             scope.launch {
+              var tempVisual: File? = null
               try {
-                val scan = importPdfIntoEditableScan(path, name)
+                val sourcePath = if (canEditValidated) {
+                  prepareDscVisualCopy(path, name, password, dsc!!.hash).also { tempVisual = it }.absolutePath
+                } else {
+                  path
+                }
+                val scan = importPdfIntoEditableScan(sourcePath, name)
                 nav.scan(scan.id)
               } catch (error: Exception) {
                 problem = "Cannot import PDF into editable scan: " +
                   (error.message ?: "Please check the source document")
               } finally {
+                tempVisual?.delete()
                 importingForEdit = false
               }
             }
@@ -377,7 +387,7 @@ fun PdfViewerScreen(path: String, name: String) {
     val result = dsc
     if (result != null) DscValidationPanel(result, selectedSignature, dscBusy,
       onValidate = { if (!dscBusy) { dscBusy = true; dscRevision++ } }, onClose = { dscPanel = false },
-      onCart = { dscPanel = false; sendMode = "cart" }, path = path, name = name,
+      onCart = { dscPanel = false; sendMode = "cart" }, path = path, name = name, password = password,
       showOriginal = showOriginalSignature, onToggleOriginal = { showOriginalSignature = !showOriginalSignature; dscPanel = false })
     else AppDialog({ dscPanel = false }, "Signature inspection", dscError.ifBlank { "Checking signatures…" }) {
       Btn("Close", Modifier.fillMaxWidth()) { dscPanel = false }

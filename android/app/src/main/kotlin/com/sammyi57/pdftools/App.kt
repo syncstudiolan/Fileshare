@@ -203,17 +203,11 @@ private fun Root() {
     Box(Modifier.fillMaxSize()) {
       CompositionLocalProvider(LocalNav provides nav, LocalShared provides shared) {
         NavHost(
-          controller, MainRoute, Modifier.fillMaxSize(),
-          enterTransition = { slideInHorizontally(tween(420, easing = Emph)) { it / 4 } + fadeIn(tween(260)) },
-          exitTransition = {
-            if (targetState.destination.hasRoute<ScanRoute>()) ExitTransition.KeepUntilTransitionsFinished
-            else slideOutHorizontally(tween(420, easing = Emph)) { -it / 8 } + fadeOut(tween(420), 0.4f)
-          },
-          popEnterTransition = {
-            if (initialState.destination.hasRoute<ScanRoute>()) EnterTransition.None
-            else slideInHorizontally(tween(380, easing = Emph)) { -it / 8 } + fadeIn(tween(380), 0.4f)
-          },
-          popExitTransition = { slideOutHorizontally(tween(320, easing = Emph)) { it / 3 } + fadeOut(tween(220)) },
+          controller, MainRoute, Modifier.fillMaxSize().background(c.bg),
+          enterTransition = { slideInHorizontally(tween(220, easing = Emph)) { it / 6 } + fadeIn(tween(180)) },
+          exitTransition = { fadeOut(tween(150)) },
+          popEnterTransition = { fadeIn(tween(180)) },
+          popExitTransition = { slideOutHorizontally(tween(200, easing = Emph)) { it / 5 } + fadeOut(tween(160)) },
         ) {
           composable<MainRoute> { CompositionLocalProvider(LocalAnim provides this) { MainShell() } }
           composable<ToolRoute> { entry ->
@@ -266,20 +260,21 @@ private fun MainShell() {
   val haze = rememberHazeState() // the tabs are what the bar blurs as they scroll under it
   Box(Modifier.fillMaxSize().background(c.bg)) {
     CompositionLocalProvider(LocalBottomRoom provides if (draftTool != null) 180.dp else 112.dp) {
-      AnimatedContent(
-        nav.tab, Modifier.hazeSource(haze), label = "tab",
-        // Slides the way the tab bar reads: a tab to the right comes in from the right and pushes this one left.
-        transitionSpec = {
-          val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
-          (slideInHorizontally(tween(340, easing = Emph)) { it * dir / 3 } + fadeIn(tween(240, 40))) togetherWith
-            (slideOutHorizontally(tween(340, easing = Emph)) { -it * dir / 3 } + fadeOut(tween(160)))
-        },
-      ) { t ->
-        holder.SaveableStateProvider(t.name) {
-          when (t) {
-            Tab.Tools -> Home()
-            Tab.Files -> FilesTab()
-            Tab.Settings -> SettingsTab()
+      Box(Modifier.fillMaxSize().background(c.bg).hazeSource(haze)) {
+        AnimatedContent(
+          nav.tab,
+          Modifier.fillMaxSize(),
+          label = "tab",
+          transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(100)) },
+        ) { t ->
+          holder.SaveableStateProvider(t.name) {
+            Box(Modifier.fillMaxSize().background(c.bg)) {
+              when (t) {
+                Tab.Tools -> Home()
+                Tab.Files -> FilesTab()
+                Tab.Settings -> SettingsTab()
+              }
+            }
           }
         }
       }

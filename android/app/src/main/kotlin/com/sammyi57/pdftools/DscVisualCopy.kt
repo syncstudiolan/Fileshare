@@ -1,11 +1,14 @@
 package com.sammyi57.pdftools
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -16,6 +19,7 @@ import com.tom_roush.pdfbox.rendering.PDFRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
 internal fun hasVerifiedAppearance(sig: DscResult): Boolean =
   dscAppearanceVerdict(sig) in setOf(
@@ -77,7 +81,7 @@ internal fun paintDscAppearance(canvas: Canvas, rect: RectF, sig: DscResult, vis
     p.strokeJoin = Paint.Join.MITER
     p.color = 0xff183b23.toInt()
     canvas.drawPath(tick,p)
-    line("Signature Validated", 34f, 26f)
+    line("Signature valid", 34f, 26f)
     line("Digitally signed by", 60f, 18f)
     line(signer.take(160), 81f, 18f)
     if (date != null) line("Date: " + date, 103f, 16f)
@@ -128,32 +132,59 @@ internal suspend fun prepareDscVisualCopy(path: String, name: String, password: 
         if (matched.isNotEmpty()) {
           input.documentCatalog.acroForm?.flatten(matched, false)
         }
-        val renderer = PDFRenderer(input)
-        PDDocument().use { out ->
-          out.documentInformation.title = "Unsigned visual verification copy"
-          out.documentInformation.setCustomMetadataValue("FileShareCopyType", "UNSIGNED_VISUAL_COPY_V1")
-          for (index in 0 until input.numberOfPages) {
-            val page = input.getPage(index)
-            val box = page.cropBox
-            val rotated = ((page.rotation % 360)+360)%360 in setOf(90,270)
-            val w = if (rotated) box.height else box.width
-            val h = if (rotated) box.width else box.height
-            require(w.isFinite() && h.isFinite() && w > 0f && h > 0f) { "Invalid PDF page dimensions" }
-            // 300 dpi target; cap the longest edge to keep per-page memory bounded.
-            val scale = minOf(300f/72f, 3500f/maxOf(w,h))
-            val bitmap = renderer.renderImage(index, scale)
-            try {
-              // The renderer has one in-PDF status appearance; never draw
-              // a separate overlay and never show original '?'/new tick twice.
-              val img = JPEGFactory.createFromImage(out, bitmap, 0.98f)
-              val newPage = PDPage(PDRectangle(w,h))
-              out.addPage(newPage)
-              PDPageContentStream(out,newPage).use { stream ->
-                stream.drawImage(img, 0f, 0f,w,h)
+        val flattened = File.createTempFile("dsc-flat-", ".pdf", dir)
+        try {
+          input.isAllSecurityToBeRemoved = true
+          input.save(flattened)
+          val nativeRenderer = runCatching {
+            val pfd = ParcelFileDescriptor.open(flattened, ParcelFileDescriptor.MODE_READ_ONLY)
+            pfd to PdfRenderer(pfd)
+          }.getOrNull()
+          val boxRenderer = if (nativeRenderer == null) PDFRenderer(input) else null
+          try {
+            PDDocument().use { out ->
+              out.documentInformation.title = "Unsigned visual verification copy"
+              out.documentInformation.setCustomMetadataValue("FileShareCopyType", "UNSIGNED_VISUAL_COPY_V1")
+              for (index in 0 until input.numberOfPages) {
+                val page = input.getPage(index)
+                val box = page.cropBox
+                val rotated = ((page.rotation % 360)+360)%360 in setOf(90,270)
+                val w = if (rotated) box.height else box.width
+                val h = if (rotated) box.width else box.height
+                require(w.isFinite() && h.isFinite() && w > 0f && h > 0f) { "Invalid PDF page dimensions" }
+                // 300 dpi target; cap the longest edge to keep per-page memory bounded.
+                val scale = minOf(300f/72f, 3500f/maxOf(w,h))
+                val bitmap = if (nativeRenderer != null) {
+                  nativeRenderer.second.openPage(index).use { pdfPage ->
+                    val bw = (w * scale).roundToInt().coerceAtLeast(1)
+                    val bh = (h * scale).roundToInt().coerceAtLeast(1)
+                    Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).apply {
+                      eraseColor(Color.WHITE)
+                      pdfPage.render(this, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                    }
+                  }
+                } else {
+                  boxRenderer!!.renderImage(index, scale)
+                }
+                try {
+                  // The renderer has one in-PDF status appearance; never draw
+                  // a separate overlay and never show original '?'/new tick twice.
+                  val img = JPEGFactory.createFromImage(out, bitmap, 0.98f)
+                  val newPage = PDPage(PDRectangle(w,h))
+                  out.addPage(newPage)
+                  PDPageContentStream(out,newPage).use { stream ->
+                    stream.drawImage(img, 0f, 0f,w,h)
+                  }
+                } finally { bitmap.recycle() }
               }
-            } finally { bitmap.recycle() }
+              out.save(target)
+            }
+          } finally {
+            runCatching { nativeRenderer?.second?.close() }
+            runCatching { nativeRenderer?.first?.close() }
           }
-          out.save(target)
+        } finally {
+          flattened.delete()
         }
       }
       require(target.isFile && target.length() in 1L..(64L*1024*1024)) { "Visual copy exceeds the 64 MB size limit" }

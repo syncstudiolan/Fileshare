@@ -1,5 +1,14 @@
 package com.sammyi57.pdftools
 
+import android.content.Context
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -18,12 +27,66 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.security.cert.X509Certificate
+
+internal fun printPdfFile(context: Context, file: File, jobName: String) {
+  val manager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+    ?: error("Print service unavailable")
+  val adapter = object : PrintDocumentAdapter() {
+    override fun onLayout(
+      oldAttributes: PrintAttributes?,
+      newAttributes: PrintAttributes,
+      cancellationSignal: CancellationSignal?,
+      callback: LayoutResultCallback,
+      extras: Bundle?,
+    ) {
+      if (cancellationSignal?.isCanceled == true) {
+        callback.onLayoutCancelled()
+        return
+      }
+      val info = PrintDocumentInfo.Builder(jobName.ifBlank { "document.pdf" })
+        .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+        .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+        .build()
+      callback.onLayoutFinished(info, true)
+    }
+
+    override fun onWrite(
+      pages: Array<out PageRange>?,
+      destination: ParcelFileDescriptor,
+      cancellationSignal: CancellationSignal?,
+      callback: WriteResultCallback,
+    ) {
+      try {
+        FileInputStream(file).use { input ->
+          FileOutputStream(destination.fileDescriptor).use { output ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+              if (cancellationSignal?.isCanceled == true) {
+                callback.onWriteCancelled()
+                return
+              }
+              val n = input.read(buf)
+              if (n <= 0) break
+              output.write(buf, 0, n)
+            }
+          }
+        }
+        callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+      } catch (e: Exception) {
+        callback.onWriteFailed(e.message ?: "Print failed")
+      }
+    }
+  }
+  manager.print(jobName.ifBlank { "File Share PDF" }, adapter, null)
+}
 
 @Composable
 internal fun DscValidationPanel(document: DscDocument, selected: String?,
     busy: Boolean, onValidate: () -> Unit, onClose: () -> Unit,
-    onCart: () -> Unit, path: String, name: String,
+    onCart: () -> Unit, path: String, name: String, password: String?,
     showOriginal: Boolean, onToggleOriginal: () -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -258,28 +321,62 @@ internal fun DscValidationPanel(document: DscDocument, selected: String?,
         }
       }
       if(message.isNotEmpty()) Text(message, color = c.ink)
-      Text("Save preserves the original signature. Share or Cart defaults to a high-resolution unsigned visual copy when eligible; the displayed verification remains part of the page image. The original is unchanged.", color = c.sub)
+      val hasVerified = document.signatures.any(::hasVerifiedAppearance) && !showOriginal
+      Text(
+        if (hasVerified) "Save, Print, Share, and Add to Cart export a high-resolution unsigned visual copy with your validated signature intact. The original remains unchanged."
+        else "Save preserves the original PDF. Share or Cart defaults to a high-resolution unsigned visual copy when eligible.",
+        color = c.sub,
+      )
       TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Back to PDF") }
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(enabled = !saving && !busy, onClick = {
           saving = true
           scope.launch {
+            var tempFile: File? = null
             try {
-              val snapshot = withContext(Dispatchers.IO) {
-                val bytes = File(path).readBytes()
-                require(DscSignedBytes.sha256(bytes) == document.hash) {
-                  "PDF changed since validation. Reopen and verify again."
+              val exportFile = if (hasVerified) {
+                prepareDscVisualCopy(path, name, password, document.hash).also { tempFile = it }
+              } else {
+                withContext(Dispatchers.IO) {
+                  val bytes = File(path).readBytes()
+                  require(DscSignedBytes.sha256(bytes) == document.hash) {
+                    "PDF changed since validation. Reopen and verify again."
+                  }
+                  File.createTempFile("dsc-save-", ".pdf", context.cacheDir).apply {
+                    writeBytes(bytes)
+                    tempFile = this
+                  }
                 }
-                File.createTempFile("dsc-save-", ".pdf", context.cacheDir).apply { writeBytes(bytes) }
               }
-              try {
-                val result = saveToDevice(Saved(name, snapshot.path, snapshot.length(), snapshot.lastModified()))
-                if(result.isNotEmpty()) message = "Original signed PDF saved to $result"
-              } finally { withContext(Dispatchers.IO) { snapshot.delete() } }
+              val outName = if (hasVerified) exportFile.name else name
+              val result = saveToDevice(Saved(outName, exportFile.path, exportFile.length(), exportFile.lastModified()))
+              if (result.isNotEmpty()) {
+                message = if (hasVerified) "Validated PDF saved to $result" else "Original signed PDF saved to $result"
+              }
             } catch(e: Exception) { message = e.message ?: "Save failed" }
-            finally { saving = false }
+            finally {
+              withContext(Dispatchers.IO) { tempFile?.delete() }
+              saving = false
+            }
           }
         }) { Text("Save PDF") }
+        OutlinedButton(enabled = !saving && !busy, onClick = {
+          saving = true
+          scope.launch {
+            try {
+              val printFile = if (hasVerified) {
+                prepareDscVisualCopy(path, name, password, document.hash)
+              } else {
+                File(path)
+              }
+              printPdfFile(context, printFile, if (hasVerified) printFile.name else name)
+            } catch (e: Exception) {
+              message = e.message ?: "Print failed"
+            } finally {
+              saving = false
+            }
+          }
+        }) { Text("Print") }
         Button(enabled = !busy && !saving, onClick = onCart) { Text("Add to Cart") }
       }
     }

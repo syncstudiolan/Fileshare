@@ -317,7 +317,7 @@ fun Review(
       }
     }
 
-    val tools = listOf(
+    val tools = listOfNotNull(
       Triple(I.plusBoxMultipleOutline, "Add", selecting) to onAddMore,
       Triple(I.cameraRetakeOutline, "Retake", selecting) to { onRetake(current) },
       Triple(I.crop, "Crop", selecting) to { cropInitialIndex=0; modal = "crop" },
@@ -328,10 +328,11 @@ fun Review(
       Triple(I.filePdfBox, "Compress", false) to { sheet = if (sheet == "compress") "" else "compress" },
       Triple(I.eraser, "Cleanup", selecting) to { modal = "cleanup" },
       Triple(I.draw, "Markup", selecting) to { modal = "markup" },
-      if(current.kind=="id")Triple(I.resize,"ID Layout",selecting)
-        to { modal="id-layout" }
-      else Triple(I.resize, "Resize", false)
-        to { sheet = if (sheet == "resize") "" else "resize" },
+      Triple(I.resize, if (current.kind == "id") "ID Layout" else "Layout", selecting)
+        to { modal = "id-layout" },
+      if (current.kind != "id") Triple(I.swapHorizontal, "Paper", false)
+        to { sheet = if (sheet == "resize") "" else "resize" }
+      else null,
       Triple(I.swapHorizontal, "Reorder", pages.size < 2) to { modal = "reorder" },
       Triple(I.restore, "Reset", false) to { modal = "reset" },
       Triple(I.deleteOutline, "Delete", false) to { modal = "delete" },

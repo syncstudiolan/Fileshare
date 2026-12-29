@@ -42,13 +42,27 @@ import kotlin.math.min
  * Keep the original shots untouched. Rendering and PDF export use the exact
  * same layoutScanPage() placements in doc.json.
  */
+fun defaultEditorPlacements(page: ScanPage, pageW: Float = 595.28f,
+  pageH: Float = 841.89f): List<ScanPlacement> {
+  if (page.kind == "id" || page.shots.size > 1) {
+    return defaultIdPlacements(page.shots.size, pageW, pageH)
+  }
+  val shot = page.shots.firstOrNull() ?: return emptyList()
+  val aw = shot.shownW.coerceAtLeast(1).toFloat()
+  val ah = shot.shownH.coerceAtLeast(1).toFloat()
+  val margin = 36f
+  val k = min((pageW - 2f * margin) / aw, (pageH - 2f * margin) / ah)
+  val w = (aw * k / pageW).coerceIn(0.08f, 1f)
+  val h = (ah * k / pageH).coerceIn(0.045f, 1f)
+  return listOf(ScanPlacement(0, ((1f - w) / 2f).coerceIn(0f, 1f - w),
+    ((1f - h) / 2f).coerceIn(0f, 1f - h), w, h))
+}
+
 fun editCardPlacement(page: ScanPage, source: Int,
   dx: Float = 0f, dy: Float = 0f, resize: Boolean = false): ScanPage {
-  val slots=page.placements.ifEmpty {
-    defaultIdPlacements(page.shots.size,
-      if(page.size.startsWith("Legal"))612f else 595.28f,
-      if(page.size.startsWith("Legal"))1008f else 841.89f)
-  }
+  val pageW = if (page.size.startsWith("Legal")) 612f else 595.28f
+  val pageH = if (page.size.startsWith("Legal")) 1008f else 841.89f
+  val slots = page.placements.ifEmpty { defaultEditorPlacements(page, pageW, pageH) }
   return page.copy(placements=slots.map { slot ->
     if(slot.sourceIndex!=source)slot else {
       if(resize){
@@ -63,10 +77,28 @@ fun editCardPlacement(page: ScanPage, source: Int,
 }
 
 fun reorderCardPlacement(page: ScanPage, source: Int, toFront: Boolean): ScanPage {
-  val slots=page.placements.ifEmpty { defaultIdPlacements(page.shots.size) }
+  val pageW = if (page.size.startsWith("Legal")) 612f else 595.28f
+  val pageH = if (page.size.startsWith("Legal")) 1008f else 841.89f
+  val slots = page.placements.ifEmpty { defaultEditorPlacements(page, pageW, pageH) }
   val element=slots.firstOrNull { it.sourceIndex==source } ?: return page
   val other=slots.filterNot { it.sourceIndex==source }
   return page.copy(placements=if(toFront)other+element else listOf(element)+other)
+}
+
+fun deleteCardPlacement(page: ScanPage, source: Int): ScanPage {
+  if (page.shots.size <= 1 || source !in page.shots.indices) return page
+  val pageW = if (page.size.startsWith("Legal")) 612f else 595.28f
+  val pageH = if (page.size.startsWith("Legal")) 1008f else 841.89f
+  val slots = page.placements.ifEmpty { defaultEditorPlacements(page, pageW, pageH) }
+  val remainingShots = page.shots.filterIndexed { i, _ -> i != source }
+  val remainingSlots = slots.mapNotNull { slot ->
+    when {
+      slot.sourceIndex == source -> null
+      slot.sourceIndex > source -> slot.copy(sourceIndex = slot.sourceIndex - 1)
+      else -> slot
+    }
+  }
+  return page.copy(shots = remainingShots, placements = remainingSlots)
 }
 
 @Composable
@@ -84,7 +116,7 @@ fun IdCardLayoutEditor(
   val pageW=if(legal)612f else 595.28f
   val pageH=if(legal)1008f else 841.89f
   val placements=page.placements.ifEmpty {
-    defaultIdPlacements(page.shots.size,pageW,pageH)
+    defaultEditorPlacements(page,pageW,pageH)
   }
   FullSheet(onClose,ScanUi.bg){
     Column(Modifier.fillMaxSize().statusBarsPadding()
@@ -92,7 +124,8 @@ fun IdCardLayoutEditor(
       verticalArrangement=Arrangement.spacedBy(10.dp)) {
       Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         Tap(I.arrowLeft,"Back to PDF editor",onClick=onClose)
-        T("ID Card Layout",Type.bold.copy(fontSize=17.sp),
+        T(if (page.kind == "id") "ID Card Layout" else "Page Layout & Resize",
+          Type.bold.copy(fontSize=17.sp),
           ScanUi.text,Modifier.weight(1f))
         T("Done",Type.bold,ScanUi.accent,
           Modifier.tap { onClose() }.padding(12.dp))
@@ -108,10 +141,10 @@ fun IdCardLayoutEditor(
         }
         T("Auto arrange",Type.bold,ScanUi.accent,
           Modifier.tap {
+            val w=if(currentPage.size.startsWith("Legal"))612f else 595.28f
+            val h=if(currentPage.size.startsWith("Legal"))1008f else 841.89f
             latestChange(currentPage.copy(placements=
-              defaultIdPlacements(currentPage.shots.size,
-                if(currentPage.size.startsWith("Legal"))612f else 595.28f,
-                if(currentPage.size.startsWith("Legal"))1008f else 841.89f)))
+              defaultEditorPlacements(currentPage,w,h)))
           }.padding(10.dp))
       }
       T("Drag a card to move. Drag its lower-right corner to resize. "
@@ -148,6 +181,17 @@ fun IdCardLayoutEditor(
                 .tap { selected=index }) {
                 if(bitmap!=null)Image(bitmap,null,Modifier.fillMaxSize(),
                   contentScale=ContentScale.FillBounds)
+                if(page.shots.size > 1){
+                  Box(Modifier.align(Alignment.TopEnd).padding(4.dp).size(24.dp)
+                    .background(Color(0xFFD32F2F),RoundedCornerShape(12.dp))
+                    .tap(label="Delete card") {
+                      val next = deleteCardPlacement(currentPage, index)
+                      selected = selected.coerceIn(0, (next.shots.size - 1).coerceAtLeast(0))
+                      latestChange(next)
+                    },contentAlignment=Alignment.Center) {
+                    Icon(I.close,15.dp,Color.White)
+                  }
+                }
                 if(selected==index){
                   Box(Modifier.align(Alignment.BottomEnd).size(27.dp)
                     .background(ScanUi.accent,RoundedCornerShape(4.dp))
@@ -170,6 +214,14 @@ fun IdCardLayoutEditor(
         horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         Btn("Crop selected",Modifier.width(132.dp),I.crop,BtnKind.Secondary,
           height=45.dp,onClick={ onCrop(selected) })
+        if(page.shots.size > 1){
+          Btn("Delete side",Modifier.width(128.dp),I.close,BtnKind.Secondary,
+            height=45.dp) {
+            val next = deleteCardPlacement(currentPage, selected)
+            selected = selected.coerceIn(0, (next.shots.size - 1).coerceAtLeast(0))
+            latestChange(next)
+          }
+        }
         Btn("Bring front",Modifier.width(128.dp),I.plus,BtnKind.Secondary,
           height=45.dp) {
           latestChange(reorderCardPlacement(currentPage,selected,true))

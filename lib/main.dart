@@ -879,10 +879,12 @@ class _FileShareAppState extends State<FileShareApp> with WidgetsBindingObserver
         title: 'File Share',
         navigatorKey:fileShareNavigatorKey,
         scrollBehavior:const FileShareSmoothScroll(),
-        builder:(context,child)=>Stack(children:[
-          child??const SizedBox.shrink(),
-          const FileShareUpdateBanner(),
-        ]),
+        builder:(context,child)=>RootBackGuard(
+          child: Stack(children:[
+            child??const SizedBox.shrink(),
+            const FileShareUpdateBanner(),
+          ]),
+        ),
         debugShowCheckedModeBanner: false,
         theme: FileTheme.build(Brightness.light),
         darkTheme: FileTheme.build(Brightness.dark),
@@ -1176,20 +1178,29 @@ class _RootBackGuardState extends State<RootBackGuard> {
 
   Future<void> _handle(bool didPop) async {
     if (didPop || !Platform.isAndroid) return;
+    final nav = fileShareNavigatorKey.currentState;
+    if (nav != null && nav.canPop()) {
+      _backCount = 0;
+      _lastBack = null;
+      await nav.maybePop();
+      return;
+    }
+    final uiContext = fileShareNavigatorKey.currentContext ?? context;
     final now = DateTime.now();
     if (_lastBack == null ||
-        now.difference(_lastBack!) > const Duration(seconds: 2)) {
+        now.difference(_lastBack!) > const Duration(milliseconds: 2500)) {
       _backCount = 0;
     }
     _lastBack = now;
     _backCount++;
     if (_backCount < 3) {
-      FileShareTopNotice.show(context,'Press Back ${3-_backCount} more time(s) to exit');
+      FileShareTopNotice.show(
+          uiContext, 'Press Back ${3 - _backCount} more time(s) to exit');
       return;
     }
     _backCount = 0;
     final result = await showDialog<bool>(
-      context: context,
+      context: uiContext,
       builder: (context) => AlertDialog(
         title: const Text('Close File Share?'),
         content: const Text('Are you sure you want to close this app?'),
@@ -1259,8 +1270,7 @@ class WelcomePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 680;
-    return RootBackGuard(
-      child: Scaffold(
+    return Scaffold(
         body: Container(
           decoration: BoxDecoration(gradient: FileTheme.background(context)),
           child: SafeArea(
@@ -1381,8 +1391,7 @@ class WelcomePage extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 }
 
@@ -5889,7 +5898,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   Widget build(BuildContext context) {
     final desktop = (Platform.isWindows || Platform.isMacOS) && MediaQuery.sizeOf(context).width >= 820;
     final cs = Theme.of(context).colorScheme;
-    return RootBackGuard(child: Focus(
+    return Focus(
       onKeyEvent:(node,event){
         if(event is KeyDownEvent &&
            (event.logicalKey==LogicalKeyboardKey.enter ||
@@ -6085,7 +6094,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
         ),
       ),
     ),
-    ));
+    );
   }
 }
 

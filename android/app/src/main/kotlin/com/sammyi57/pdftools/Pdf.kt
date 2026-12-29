@@ -734,22 +734,23 @@ fun layoutScanPage(
     val k = min((W - 2 * MARGIN) / aw, (H - 2 * MARGIN) / ah)
     return Sheet(W, H, listOf(Placed(0, crop, (W - aw * k) / 2, (H - ah * k) / 2, aw * k, ah * k)))
   }
+  fun customPlacements(): List<Sheet> {
+    val (W, H) = paper ?: A4
+    val slots = placements.ifEmpty { defaultIdPlacements(imgs.size, W, H) }
+    return listOf(Sheet(W, H, slots.filter { it.sourceIndex in imgs.indices }
+      .map { slot ->
+        val x = slot.x.coerceIn(0f, 1f)
+        val y = slot.y.coerceIn(0f, 1f)
+        val width = slot.w.coerceIn(0.02f, 1f - x)
+        val height = slot.h.coerceIn(0.02f, 1f - y)
+        Placed(slot.sourceIndex, FULL, x * W, (1f - y - height) * H,
+          width * W, height * H)
+      }))
+  }
   return when (kind) {
     "book" -> listOf(0f, 0.5f).map { x -> single(Crop(x, 0f, 0.5f, 1f), fw / 2, fh) }
-    "card" -> listOf(single(FULL, fw, fh, 252f))
-    "id" -> {
-      val (W, H) = paper ?: A4
-      val slots = placements.ifEmpty { defaultIdPlacements(imgs.size, W, H) }
-      listOf(Sheet(W, H, slots.filter { it.sourceIndex in imgs.indices }
-        .map { slot ->
-          val x = slot.x.coerceIn(0f,1f)
-          val y = slot.y.coerceIn(0f,1f)
-          val width = slot.w.coerceIn(0.02f, 1f-x)
-          val height = slot.h.coerceIn(0.02f, 1f-y)
-          Placed(slot.sourceIndex,FULL,x*W,(1f-y-height)*H,
-            width*W,height*H)
-        }))
-    }
-    else -> listOf(single(FULL, fw, fh))
+    "card" -> if (placements.isNotEmpty()) customPlacements() else listOf(single(FULL, fw, fh, 252f))
+    "id" -> customPlacements()
+    else -> if (placements.isNotEmpty()) customPlacements() else listOf(single(FULL, fw, fh))
   }
 }

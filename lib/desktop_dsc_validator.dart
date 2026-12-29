@@ -772,12 +772,10 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
         }
       }
       if (samples.isNotEmpty) {
-        final light = samples.where((p) => p.lum >= 140).toList();
-        final pool = light.isNotEmpty ? light : samples;
-        final rs = pool.map((p) => p.r).toList()..sort();
-        final gs = pool.map((p) => p.g).toList()..sort();
-        final bs = pool.map((p) => p.b).toList()..sort();
-        final mid = pool.length ~/ 2;
+        final rs = samples.map((p) => p.r).toList()..sort();
+        final gs = samples.map((p) => p.g).toList()..sort();
+        final bs = samples.map((p) => p.b).toList()..sort();
+        final mid = samples.length ~/ 2;
         result[s] = Color.fromARGB(255, rs[mid], gs[mid], bs[mid]);
       }
     }
@@ -811,9 +809,11 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
     if (rasterized.isEmpty && !_isPasswordError(dsc.error)) {
       rasterized = await _rasterizePdf(bytes, path, _password);
     }
+    final sampledBg = await _sampleSignatureBgColors(rasterized, dsc.signatures);
     if (!mounted) return;
     setState(() {
       _signatures = dsc.signatures;
+      _sigBgColors = sampledBg;
       _error = dsc.error;
       _needsPassword = _isPasswordError(dsc.error);
       _pages = rasterized;
@@ -937,104 +937,92 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
     return doc.save();
   }
 
+  String _asciiSafe(String text) {
+    final buf = StringBuffer();
+    for (final code in text.runes) {
+      buf.write(code >= 32 && code <= 126 ? String.fromCharCode(code) : ' ');
+    }
+    return buf.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
   pw.Widget _pwSignatureStamp(DesktopDscSignature s, double width, double height) {
     final bg = _sigBgColors[s] ?? Colors.white;
     final lum = 0.299 * (bg.r * 255.0) +
         0.587 * (bg.g * 255.0) +
         0.114 * (bg.b * 255.0);
-    final textHex = lum < 115 ? 0xFFF5F5F5 : 0xFF171717;
+    final textHex = lum < 115 ? 0xFFF5F5F5 : 0xFF1A2220;
+    final titleSize = (height * 0.18).clamp(7.0, 36.0);
+    final factSize = (height * 0.105).clamp(5.0, 20.0);
     return pw.Container(
-        width: width,
-        height: height,
-        padding: const pw.EdgeInsets.all(4),
-        decoration: pw.BoxDecoration(
-          color: pw_pdf.PdfColor.fromInt(bg.toARGB32()),
-          borderRadius: pw.BorderRadius.circular(3),
-        ),
-        child: pw.Stack(
-          children: [
-            pw.Positioned.fill(
-              child: pw.CustomPaint(
-                painter: (canvas, size) {
-                  final sc = math.min(size.x / 240.0, size.y / 200.0);
-                  final dx = (size.x - 240.0 * sc) / 2.0;
-                  final dy = (size.y - 200.0 * sc) / 2.0;
-                  void drawTick(double ox, double oy) {
-                    // PDF y-axis is bottom-up (200 - y).
-                    double px(double x) => dx + (x + ox) * sc;
-                    double py(double y) => dy + (200.0 - (y + oy)) * sc;
-                    canvas
-                      ..moveTo(px(88), py(78))
-                      ..lineTo(px(109), py(99))
-                      ..lineTo(px(151), py(38))
-                      ..lineTo(px(166), py(49))
-                      ..lineTo(px(112), py(127))
-                      ..lineTo(px(74), py(94))
-                      ..closePath();
+      width: width,
+      height: height,
+      padding: pw.EdgeInsets.fromLTRB(5, height * 0.05, 5, 2),
+      decoration: pw.BoxDecoration(
+        color: pw_pdf.PdfColor.fromInt(bg.toARGB32()),
+      ),
+      child: pw.Stack(
+        children: [
+          pw.Positioned.fill(
+            child: pw.CustomPaint(
+              painter: (canvas, size) {
+                final x = size.x * 0.48;
+                final y = size.y * 0.14;
+                final markW = size.x * 0.34;
+                final markH = size.y * 0.52;
+                void contour(List<List<double>> pts, int hex) {
+                  canvas
+                    ..saveContext()
+                    ..setFillColor(pw_pdf.PdfColor.fromInt(hex))
+                    ..moveTo(x + markW * pts[0][0], y + markH * pts[0][1]);
+                  for (var i = 1; i < pts.length; i++) {
+                    canvas.lineTo(x + markW * pts[i][0], y + markH * pts[i][1]);
                   }
-
                   canvas
-                    ..saveContext()
-                    ..setFillColor(pw_pdf.PdfColor.fromInt(0xFF111111));
-                  drawTick(3, 4);
-                  canvas
+                    ..closePath()
                     ..fillPath()
-                    ..restoreContext()
-                    ..saveContext()
-                    ..setFillColor(pw_pdf.PdfColor.fromInt(0xE600A33D))
-                    ..setStrokeColor(pw_pdf.PdfColor.fromInt(0xFF183B23))
-                    ..setLineWidth(1.5 * sc);
-                  drawTick(0, 0);
-                  canvas
-                    ..fillAndStrokePath()
                     ..restoreContext();
-                },
-              ),
+                }
+
+                for (final layer in _dscTickLayers) {
+                  contour(layer.points, layer.argb);
+                }
+              },
             ),
-            pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              mainAxisSize: pw.MainAxisSize.min,
-              children: [
+          ),
+          pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            mainAxisSize: pw.MainAxisSize.min,
+            children: [
+              pw.Text(
+                'Signature valid',
+                style: pw.TextStyle(
+                  fontSize: titleSize,
+                  fontWeight: pw.FontWeight.normal,
+                  color: pw_pdf.PdfColor.fromInt(textHex),
+                ),
+              ),
+              pw.SizedBox(height: height * 0.05),
+              pw.Text(
+                _asciiSafe('Digitally signed by ${s.displaySigner}'),
+                maxLines: 3,
+                style: pw.TextStyle(
+                  fontSize: factSize,
+                  color: pw_pdf.PdfColor.fromInt(textHex),
+                ),
+              ),
+              if (s.date != null && s.date!.trim().isNotEmpty)
                 pw.Text(
-                  'Signature Validated',
+                  _asciiSafe('Date: ${s.date}'),
                   style: pw.TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: pw.FontWeight.bold,
+                    fontSize: factSize,
                     color: pw_pdf.PdfColor.fromInt(textHex),
                   ),
                 ),
-                pw.Text('Digitally Signed.',
-                    style: pw.TextStyle(
-                        fontSize: 7.5,
-                        color: pw_pdf.PdfColor.fromInt(textHex))),
-                pw.Text(
-                  'Name: ${s.displaySigner}',
-                  maxLines: 2,
-                  style: pw.TextStyle(
-                      fontSize: 8.0,
-                      fontWeight: pw.FontWeight.bold,
-                      color: pw_pdf.PdfColor.fromInt(textHex)),
-                ),
-                if (s.date != null && s.date!.trim().isNotEmpty)
-                  pw.Text('Date: ${s.date}',
-                      style: pw.TextStyle(
-                          fontSize: 7,
-                          color: pw_pdf.PdfColor.fromInt(textHex))),
-                if (s.reason != null && s.reason!.trim().isNotEmpty)
-                  pw.Text('Reason: ${s.reason}',
-                      style: pw.TextStyle(
-                          fontSize: 7,
-                          color: pw_pdf.PdfColor.fromInt(textHex))),
-                if (s.location != null && s.location!.trim().isNotEmpty)
-                  pw.Text('Location: ${s.location}',
-                      style: pw.TextStyle(
-                          fontSize: 7,
-                          color: pw_pdf.PdfColor.fromInt(textHex))),
-              ],
-            ),
-          ],
-        ),
-      );
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _saveValidatedPdf() async {
@@ -1384,67 +1372,63 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
     final lum = 0.299 * (bg.r * 255.0) +
         0.587 * (bg.g * 255.0) +
         0.114 * (bg.b * 255.0);
-    final inkColor = lum < 115 ? const Color(0xFFF5F5F5) : const Color(0xFF171717);
-    final badge = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
-      decoration: BoxDecoration(
+    final inkColor = lum < 115 ? const Color(0xFFF5F5F5) : const Color(0xFF1A2220);
+
+    Widget buildStamp(double boxW, double boxH) {
+      final titleSize = (boxH * 0.18).clamp(7.0, 22.0);
+      final factSize = (boxH * 0.105).clamp(5.0, 12.0);
+      return Container(
+        padding: EdgeInsets.fromLTRB(5, boxH * 0.05, 5, 2),
         color: bg,
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: CustomPaint(
-        painter: _AndroidDscTickPainter(),
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.topLeft,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Signature Validated',
-                style: TextStyle(
-                  color: inkColor,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 12.5,
-                ),
-              ),
-              Text(
-                'Digitally Signed.',
-                style: TextStyle(color: inkColor, fontSize: 9.5),
-              ),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 195),
-                child: Text(
-                  'Name: ${sig.displaySigner}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: inkColor,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 10.0,
+        child: CustomPaint(
+          painter: _AndroidDscTickPainter(),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.topLeft,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: math.max(100.0, boxW - 10)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Signature valid',
+                    style: TextStyle(
+                      color: inkColor,
+                      fontWeight: FontWeight.w500,
+                      fontSize: titleSize,
+                      height: 1.05,
+                    ),
                   ),
-                ),
+                  SizedBox(height: boxH * 0.05),
+                  Text(
+                    'Digitally signed by ${sig.displaySigner}',
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: inkColor,
+                      fontWeight: FontWeight.w400,
+                      fontSize: factSize,
+                      height: 1.18,
+                    ),
+                  ),
+                  if (sig.date != null && sig.date!.trim().isNotEmpty)
+                    Text(
+                      'Date: ${sig.date}',
+                      style: TextStyle(
+                        color: inkColor,
+                        fontWeight: FontWeight.w400,
+                        fontSize: factSize,
+                        height: 1.18,
+                      ),
+                    ),
+                ],
               ),
-              if (sig.date != null && sig.date!.trim().isNotEmpty)
-                Text(
-                  'Date: ${sig.date}',
-                  style: TextStyle(color: inkColor, fontSize: 9),
-                ),
-              if (sig.reason != null && sig.reason!.trim().isNotEmpty)
-                Text(
-                  'Reason: ${sig.reason}',
-                  style: TextStyle(color: inkColor, fontSize: 9),
-                ),
-              if (sig.location != null && sig.location!.trim().isNotEmpty)
-                Text(
-                  'Location: ${sig.location}',
-                  style: TextStyle(color: inkColor, fontSize: 9),
-                ),
-            ],
+            ),
           ),
         ),
-      ),
-    );
+      );
+    }
 
     final r = sig.rect;
     if (r != null && r.length == 4 && pg.widthPt > 0 && pg.heightPt > 0) {
@@ -1457,12 +1441,14 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
       final w = ((xMax - xMin) / pg.widthPt) * viewW;
       final h = ((yMax - yMin) / pg.heightPt) * viewH;
       if (w > 12 && h > 12) {
+        final boxW = w.clamp(110.0, viewW);
+        final boxH = h.clamp(50.0, viewH);
         return Positioned(
           left: left.clamp(0.0, viewW - 60.0),
           top: top.clamp(0.0, viewH - 40.0),
-          width: w.clamp(110.0, viewW),
-          height: h.clamp(50.0, viewH),
-          child: badge,
+          width: boxW,
+          height: boxH,
+          child: buildStamp(boxW, boxH),
         );
       }
     }
@@ -1470,7 +1456,8 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
       right: 14,
       bottom: 14,
       width: 210,
-      child: badge,
+      height: 82,
+      child: buildStamp(210, 82),
     );
   }
 
@@ -1657,45 +1644,76 @@ class _DesktopPdfDscPageState extends State<DesktopPdfDscPage> {
 }
 
 /// Paints Android's signature green checkmark behind/across the signer block.
+const List<({int argb, List<List<double>> points})> _dscTickLayers = [
+  (
+    argb: 0xFF151D1B,
+    points: [
+      [0.055, 0.505],
+      [0.169, 0.637],
+      [0.378, 0.395],
+      [0.806, 0.930],
+      [0.953, 0.822],
+      [0.451, 0.144],
+      [0.346, 0.117],
+      [0.158, 0.359],
+    ],
+  ),
+  (
+    argb: 0xFF15A541,
+    points: [
+      [0.074, 0.505],
+      [0.169, 0.614],
+      [0.383, 0.366],
+      [0.813, 0.906],
+      [0.932, 0.818],
+      [0.435, 0.165],
+      [0.350, 0.144],
+      [0.158, 0.385],
+    ],
+  ),
+  (
+    argb: 0xFF0B7630,
+    points: [
+      [0.435, 0.165],
+      [0.932, 0.818],
+      [0.813, 0.906],
+      [0.397, 0.376],
+      [0.418, 0.304],
+    ],
+  ),
+  (
+    argb: 0xFF30C15B,
+    points: [
+      [0.425, 0.386],
+      [0.811, 0.888],
+      [0.858, 0.851],
+      [0.440, 0.316],
+    ],
+  ),
+];
+
 class _AndroidDscTickPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    final s = math.min(size.width / 240.0, size.height / 200.0);
-    final dx = (size.width - 240.0 * s) / 2.0;
-    final dy = (size.height - 200.0 * s) / 2.0;
-    canvas.save();
-    canvas.translate(dx, dy);
-    canvas.scale(s, s);
-    final tick = Path()
-      ..moveTo(88, 78)
-      ..lineTo(109, 99)
-      ..lineTo(151, 38)
-      ..lineTo(166, 49)
-      ..lineTo(112, 127)
-      ..lineTo(74, 94)
-      ..close();
-    final shadow = Paint()
-      ..style = PaintingStyle.fill
-      ..color = const Color(0xFF111111);
-    canvas.save();
-    canvas.translate(3, 4);
-    canvas.drawPath(tick, shadow);
-    canvas.restore();
-    canvas.drawPath(
-      tick,
-      Paint()
-        ..style = PaintingStyle.fill
-        ..color = const Color(0xE600A33D),
-    );
-    canvas.drawPath(
-      tick,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..strokeJoin = StrokeJoin.miter
-        ..color = const Color(0xFF183B23),
-    );
-    canvas.restore();
+    final x = size.width * 0.48;
+    final markW = size.width * 0.34;
+    final markH = size.height * 0.52;
+    final bottomY = size.height * (1.0 - 0.14);
+    for (final layer in _dscTickLayers) {
+      final pts = layer.points;
+      final path = Path()
+        ..moveTo(x + markW * pts[0][0], bottomY - markH * pts[0][1]);
+      for (var i = 1; i < pts.length; i++) {
+        path.lineTo(x + markW * pts[i][0], bottomY - markH * pts[i][1]);
+      }
+      path.close();
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.fill
+          ..color = Color(layer.argb),
+      );
+    }
   }
 
   @override
